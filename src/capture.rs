@@ -24,6 +24,29 @@ pub struct Shot {
     pub texture: gdk::Texture,
 }
 
+/// Why a capture produced no image.
+#[derive(Debug)]
+pub enum Failure {
+    /// The user backed out (Esc in GNOME's screenshot UI, etc.). Not an error.
+    Cancelled,
+    Error(String),
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Failure::Cancelled => f.write_str("cancelled"),
+            Failure::Error(msg) => f.write_str(msg),
+        }
+    }
+}
+
+impl From<String> for Failure {
+    fn from(msg: String) -> Self {
+        Failure::Error(msg)
+    }
+}
+
 /// A rectangle in texture pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PixelRect {
@@ -34,7 +57,7 @@ pub struct PixelRect {
 }
 
 /// Ask the portal for a screenshot and return the file it wrote.
-pub async fn portal_file(interactive: bool, parent: Option<&impl IsA<gtk::Native>>) -> Result<PathBuf, String> {
+pub async fn portal_file(interactive: bool, parent: Option<&impl IsA<gtk::Native>>) -> Result<PathBuf, Failure> {
     let identifier = match parent {
         Some(p) => WindowIdentifier::from_native(p).await,
         None => None,
@@ -45,17 +68,22 @@ pub async fn portal_file(interactive: bool, parent: Option<&impl IsA<gtk::Native
         .modal(true)
         .send()
         .await
-        .map_err(|e| format!("Screenshot portal failed: {e}"))?
+        .map_err(|e| Failure::Error(format!("Screenshot portal failed: {e}")))?
         .response()
-        .map_err(|e| format!("Screenshot cancelled or denied: {e}"))?;
+        // GNOME answers Esc in its screenshot UI with "other" rather than
+        // "cancelled", so any non-success response counts as backing out.
+        .map_err(|e| match e {
+            ashpd::Error::Response(_) => Failure::Cancelled,
+            e => Failure::Error(format!("Screenshot portal failed: {e}")),
+        })?;
 
     gio::File::for_uri(response.uri().as_str())
         .path()
-        .ok_or_else(|| "The portal returned a URI that is not a local file".into())
+        .ok_or_else(|| Failure::Error("The portal returned a URI that is not a local file".into()))
 }
 
 /// Full screen or GNOME picker: keep the portal's file under our name.
-pub async fn take(mode: Mode, parent: Option<&impl IsA<gtk::Native>>) -> Result<Shot, String> {
+pub async fn take(mode: Mode, parent: Option<&impl IsA<gtk::Native>>) -> Result<Shot, Failure> {
     debug_assert!(mode != Mode::Area, "area capture goes through area::select");
     let source = portal_file(mode == Mode::Interactive, parent).await?;
     let path = move_to_screenshots_dir(&source)?;
@@ -65,11 +93,11 @@ pub async fn take(mode: Mode, parent: Option<&impl IsA<gtk::Native>>) -> Result<
 
 /// Grab the whole desktop to show it frozen; the portal's file is only an
 /// intermediate, so it is removed once loaded.
-pub async fn frozen_desktop() -> Result<gdk::Texture, String> {
+pub async fn frozen_desktop() -> Result<gdk::Texture, Failure> {
     let source = portal_file(false, None::<&gtk::Window>).await?;
     let texture = load(&source);
     let _ = std::fs::remove_file(&source);
-    texture
+    Ok(texture?)
 }
 
 pub fn load(path: &Path) -> Result<gdk::Texture, String> {

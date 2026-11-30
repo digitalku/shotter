@@ -1,6 +1,7 @@
 mod area;
 mod capture;
 mod clipboard;
+mod editor;
 
 use std::time::Duration;
 
@@ -44,9 +45,13 @@ fn build_window(app: &adw::Application) {
         .vexpand(true)
         .build();
 
-    let area_btn = gtk::Button::builder()
-        .label("Capture Area")
-        .action_name("app.capture-area")
+    // GNOME's own screenshot UI is the main path: adjustable area with
+    // handles, window and screen modes, pointer toggle. Our frozen-screen
+    // overlay stays available as a quicker drag-and-go alternative.
+    let pick_btn = gtk::Button::builder()
+        .label("Take Screenshot…")
+        .tooltip_text("Area, window or screen with GNOME's screenshot tool")
+        .action_name("app.capture-pick")
         .css_classes(["suggested-action", "pill"])
         .build();
     let full_btn = gtk::Button::builder()
@@ -54,9 +59,10 @@ fn build_window(app: &adw::Application) {
         .action_name("app.capture-full")
         .css_classes(["pill"])
         .build();
-    let pick_btn = gtk::Button::builder()
-        .label("GNOME Picker…")
-        .action_name("app.capture-pick")
+    let area_btn = gtk::Button::builder()
+        .label("Quick Area")
+        .tooltip_text("Freeze the screen and drag a rectangle")
+        .action_name("app.capture-area")
         .css_classes(["pill"])
         .build();
     let buttons = gtk::Box::builder()
@@ -65,9 +71,9 @@ fn build_window(app: &adw::Application) {
         .margin_top(12)
         .margin_bottom(18)
         .build();
-    buttons.append(&area_btn);
-    buttons.append(&full_btn);
     buttons.append(&pick_btn);
+    buttons.append(&full_btn);
+    buttons.append(&area_btn);
 
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
     content.append(&status);
@@ -115,28 +121,27 @@ async fn run_capture(mode: capture::Mode, app: &adw::Application, ui: &Ui) {
     let window = &ui.window;
     // Keep our own window out of the shot. It has to be hidden: at opacity 0
     // GNOME still showed it in the capture, as an empty dark frame.
-    if mode != capture::Mode::Interactive {
-        window.set_visible(false);
-        glib::timeout_future(Duration::from_millis(350)).await;
-    }
+    // This applies to GNOME's picker too, where "Screen" would include us.
+    window.set_visible(false);
+    glib::timeout_future(Duration::from_millis(350)).await;
     let result = match mode {
         capture::Mode::Area => capture_area(app, window).await,
-        _ => capture::take(mode, (mode == capture::Mode::Interactive).then_some(window)).await.map(Some),
+        _ => capture::take(mode, None::<&gtk::Window>).await,
     };
     window.present();
 
     let result = match result {
-        Ok(Some(shot)) => Ok(shot),
-        Ok(None) => {
+        Ok(shot) => Ok(shot),
+        Err(capture::Failure::Cancelled) => {
             eprintln!("shotter: capture cancelled");
             return;
         }
-        Err(e) => Err(e),
+        Err(capture::Failure::Error(e)) => Err(e),
     };
 
     match result {
         Ok(shot) => {
-            clipboard::copy_image(window, &shot.path, &shot.texture);
+            clipboard::copy_texture(window, &shot.texture);
             ui.preview.set_paintable(Some(&shot.texture));
             ui.preview.set_visible(true);
             ui.status.set_visible(false);
@@ -154,6 +159,8 @@ async fn run_capture(mode: capture::Mode, app: &adw::Application, ui: &Ui) {
                 }
             });
             ui.toasts.add_toast(toast);
+            // Straight into the editor; the original is already saved and copied.
+            editor::open(app, shot.path, &shot.texture);
         }
         Err(msg) => {
             eprintln!("shotter: {msg}");
@@ -163,11 +170,10 @@ async fn run_capture(mode: capture::Mode, app: &adw::Application, ui: &Ui) {
 }
 
 /// Freeze the desktop, let the user select, then crop and save.
-/// `Ok(None)` means the user cancelled.
-async fn capture_area(app: &adw::Application, window: &adw::ApplicationWindow) -> Result<Option<capture::Shot>, String> {
+async fn capture_area(app: &adw::Application, window: &adw::ApplicationWindow) -> Result<capture::Shot, capture::Failure> {
     let desktop = capture::frozen_desktop().await?;
     match area::select(app.upcast_ref(), &desktop, Some(window)).await {
-        area::Outcome::Area(rect) => capture::save_texture(&capture::crop(&desktop, rect)).map(Some),
-        area::Outcome::Cancelled => Ok(None),
+        area::Outcome::Area(rect) => Ok(capture::save_texture(&capture::crop(&desktop, rect))?),
+        area::Outcome::Cancelled => Err(capture::Failure::Cancelled),
     }
 }
