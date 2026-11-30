@@ -46,8 +46,25 @@ impl State {
 
 /// What the user picked, in texture pixels of the whole-desktop capture.
 pub enum Outcome {
-    Area(PixelRect),
+    Area(Selection),
     Cancelled,
+}
+
+/// A selected area, both in the desktop capture and on screen.
+#[derive(Debug, Clone, Copy)]
+pub struct Selection {
+    /// Texture pixels of the whole-desktop capture (for cropping it).
+    pub pixels: PixelRect,
+    /// Global logical (compositor) coordinates (for cropping a recording).
+    pub logical: LogicalRect,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LogicalRect {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
 }
 
 /// Show `desktop` frozen on the monitor under `near` (or the first monitor)
@@ -196,11 +213,14 @@ pub async fn select(app: &gtk::Application, desktop: &gdk::Texture, near: Option
     window.present();
 
     match rx.await.ok().flatten() {
-        Some((x, y, w, h)) => Outcome::Area(PixelRect {
-            x: region.x + (x * scale.0).round() as i32,
-            y: region.y + (y * scale.1).round() as i32,
-            width: ((w * scale.0).round() as i32).max(1),
-            height: ((h * scale.1).round() as i32).max(1),
+        Some((x, y, w, h)) => Outcome::Area(Selection {
+            pixels: PixelRect {
+                x: region.x + (x * scale.0).round() as i32,
+                y: region.y + (y * scale.1).round() as i32,
+                width: ((w * scale.0).round() as i32).max(1),
+                height: ((h * scale.1).round() as i32).max(1),
+            },
+            logical: LogicalRect { x: mon_geo.x() as f64 + x, y: mon_geo.y() as f64 + y, w, h },
         }),
         None => Outcome::Cancelled,
     }

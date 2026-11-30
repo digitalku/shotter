@@ -2,8 +2,9 @@ mod area;
 mod capture;
 mod clipboard;
 mod editor;
+mod record;
 
-use std::time::Duration;
+use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use adw::prelude::*;
 use gtk::{gio, glib};
@@ -23,6 +24,9 @@ struct Ui {
     toasts: adw::ToastOverlay,
     preview: gtk::Picture,
     status: adw::StatusPage,
+    record_btn: gtk::Button,
+    record_time: gtk::Label,
+    recording: Rc<RefCell<Option<Rc<record::Recording>>>>,
 }
 
 fn build_window(app: &adw::Application) {
@@ -41,7 +45,7 @@ fn build_window(app: &adw::Application) {
     let status = adw::StatusPage::builder()
         .icon_name("camera-photo-symbolic")
         .title("Shotter")
-        .description("Take screenshots through the desktop portal")
+        .description("Screenshots and screen recordings for GNOME")
         .vexpand(true)
         .build();
 
@@ -75,10 +79,33 @@ fn build_window(app: &adw::Application) {
     buttons.append(&full_btn);
     buttons.append(&area_btn);
 
+    let record_btn = gtk::Button::builder()
+        .label("Record Screen…")
+        .tooltip_text("Record a monitor or window")
+        .action_name("app.record")
+        .css_classes(["pill"])
+        .build();
+    let record_time = gtk::Label::builder().css_classes(["numeric", "error"]).visible(false).build();
+    let record_row = gtk::Box::builder()
+        .spacing(12)
+        .halign(gtk::Align::Center)
+        .margin_bottom(18)
+        .build();
+    let record_area_btn = gtk::Button::builder()
+        .label("Record Area…")
+        .tooltip_text("Select an area, then record only that part of the screen")
+        .action_name("app.record-area")
+        .css_classes(["pill"])
+        .build();
+    record_row.append(&record_btn);
+    record_row.append(&record_area_btn);
+    record_row.append(&record_time);
+
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
     content.append(&status);
     content.append(&preview);
     content.append(&buttons);
+    content.append(&record_row);
     toasts.set_child(Some(&content));
 
     let view = adw::ToolbarView::new();
@@ -93,7 +120,47 @@ fn build_window(app: &adw::Application) {
         .content(&view)
         .build();
 
-    let ui = Ui { window: window.clone(), toasts, preview, status };
+    let ui = Ui {
+        window: window.clone(),
+        toasts,
+        preview,
+        status,
+        record_btn,
+        record_time,
+        recording: Rc::new(RefCell::new(None)),
+    };
+    let record = gio::SimpleAction::new("record", None);
+    let ui_c = ui.clone();
+    record.connect_activate(move |action, _| {
+        let (ui, action) = (ui_c.clone(), action.clone());
+        glib::spawn_future_local(async move {
+            if ui.recording.borrow().is_some() {
+                stop_recording(&ui).await;
+            } else {
+                // Disabled while GNOME's dialog is up so it can't open twice.
+                action.set_enabled(false);
+                start_recording(&ui, None).await;
+                action.set_enabled(true);
+            }
+        });
+    });
+    app.add_action(&record);
+
+    let record_area = gio::SimpleAction::new("record-area", None);
+    let (ui_c, app_c) = (ui.clone(), app.clone());
+    record_area.connect_activate(move |action, _| {
+        let (ui, app, action) = (ui_c.clone(), app_c.clone(), action.clone());
+        glib::spawn_future_local(async move {
+            if ui.recording.borrow().is_some() {
+                stop_recording(&ui).await;
+                return;
+            }
+            action.set_enabled(false);
+            record_area_flow(&app, &ui).await;
+            action.set_enabled(true);
+        });
+    });
+    app.add_action(&record_area);
     let modes = [
         ("capture-area", capture::Mode::Area),
         ("capture-full", capture::Mode::Fullscreen),
@@ -173,7 +240,114 @@ async fn run_capture(mode: capture::Mode, app: &adw::Application, ui: &Ui) {
 async fn capture_area(app: &adw::Application, window: &adw::ApplicationWindow) -> Result<capture::Shot, capture::Failure> {
     let desktop = capture::frozen_desktop().await?;
     match area::select(app.upcast_ref(), &desktop, Some(window)).await {
-        area::Outcome::Area(rect) => Ok(capture::save_texture(&capture::crop(&desktop, rect))?),
+        area::Outcome::Area(sel) => Ok(capture::save_texture(&capture::crop(&desktop, sel.pixels))?),
         area::Outcome::Cancelled => Err(capture::Failure::Cancelled),
+    }
+}
+
+async fn start_recording(ui: &Ui, area: Option<area::LogicalRect>) {
+    let rec = match record::start(area).await {
+        Ok(rec) => Rc::new(rec),
+        Err(capture::Failure::Cancelled) => {
+            eprintln!("shotter: recording cancelled");
+            return;
+        }
+        Err(capture::Failure::Error(msg)) => {
+            eprintln!("shotter: {msg}");
+            ui.toasts.add_toast(adw::Toast::builder().title(msg).use_markup(false).build());
+            return;
+        }
+    };
+    *ui.recording.borrow_mut() = Some(rec.clone());
+
+    ui.record_btn.set_label("Stop Recording");
+    ui.record_btn.add_css_class("destructive-action");
+    ui.record_time.set_label("● 0:00");
+    ui.record_time.set_visible(true);
+    let (label, weak) = (ui.record_time.clone(), Rc::downgrade(&rec));
+    glib::timeout_add_seconds_local(1, move || match weak.upgrade() {
+        Some(rec) => {
+            let secs = rec.elapsed().as_secs();
+            label.set_label(&format!("● {}:{:02}", secs / 60, secs % 60));
+            glib::ControlFlow::Continue
+        }
+        None => glib::ControlFlow::Break,
+    });
+    // Out of the way while recording; GNOME's top-bar indicator or this
+    // window's Stop button ends it. Minimizing before showing also works for
+    // a window hidden during area selection: it never appears on screen.
+    ui.window.minimize();
+    ui.window.set_visible(true);
+
+    // GNOME's "stop sharing" (or an encoder exit) ends it from outside.
+    let ui = ui.clone();
+    glib::spawn_future_local(async move {
+        rec.ended().await;
+        if ui.recording.borrow().as_ref().is_some_and(|r| Rc::ptr_eq(r, &rec)) {
+            stop_recording(&ui).await;
+        }
+    });
+}
+
+async fn stop_recording(ui: &Ui) {
+    let Some(rec) = ui.recording.borrow().clone() else { return };
+    ui.record_btn.set_sensitive(false);
+    ui.record_time.set_label("Saving…");
+    let Some(result) = rec.finish().await else { return };
+    *ui.recording.borrow_mut() = None;
+
+    ui.record_btn.set_label("Record Screen…");
+    ui.record_btn.remove_css_class("destructive-action");
+    ui.record_btn.set_sensitive(true);
+    ui.record_time.set_visible(false);
+    ui.window.present();
+
+    match result {
+        Ok(path) => {
+            eprintln!("shotter: recording saved {}", path.display());
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let toast = adw::Toast::builder()
+                .title(format!("Saved {name}"))
+                .button_label("Play")
+                .use_markup(false)
+                .timeout(8)
+                .build();
+            let uri = gio::File::for_path(&path).uri();
+            toast.connect_button_clicked(move |_| {
+                let _ = gio::AppInfo::launch_default_for_uri(&uri, None::<&gio::AppLaunchContext>);
+            });
+            ui.toasts.add_toast(toast);
+        }
+        Err(msg) => {
+            eprintln!("shotter: {msg}");
+            ui.toasts.add_toast(adw::Toast::builder().title(msg).use_markup(false).build());
+        }
+    }
+}
+
+/// Select an area on a frozen screen, then record just that area.
+async fn record_area_flow(app: &adw::Application, ui: &Ui) {
+    let window = &ui.window;
+    window.set_visible(false);
+    glib::timeout_future(Duration::from_millis(350)).await;
+    let selection = match capture::frozen_desktop().await {
+        Ok(desktop) => area::select(app.upcast_ref(), &desktop, None::<&gtk::Window>).await,
+        Err(e) => {
+            window.present();
+            if let capture::Failure::Error(msg) = e {
+                ui.toasts.add_toast(adw::Toast::builder().title(msg).use_markup(false).build());
+            }
+            return;
+        }
+    };
+    match selection {
+        area::Outcome::Area(sel) => {
+            eprintln!("shotter: record area {:?}", sel.logical);
+            start_recording(ui, Some(sel.logical)).await;
+            if ui.recording.borrow().is_none() {
+                window.present();
+            }
+        }
+        area::Outcome::Cancelled => window.present(),
     }
 }
