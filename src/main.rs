@@ -1,3 +1,4 @@
+mod area;
 mod capture;
 mod clipboard;
 
@@ -11,6 +12,7 @@ const APP_ID: &str = "io.github.digitalku.Shotter";
 fn main() -> glib::ExitCode {
     let app = adw::Application::builder().application_id(APP_ID).build();
     app.connect_activate(build_window);
+    app.connect_shutdown(|_| eprintln!("shotter: shutting down"));
     app.run()
 }
 
@@ -42,13 +44,18 @@ fn build_window(app: &adw::Application) {
         .vexpand(true)
         .build();
 
+    let area_btn = gtk::Button::builder()
+        .label("Capture Area")
+        .action_name("app.capture-area")
+        .css_classes(["suggested-action", "pill"])
+        .build();
     let full_btn = gtk::Button::builder()
         .label("Full Screen")
         .action_name("app.capture-full")
-        .css_classes(["suggested-action", "pill"])
+        .css_classes(["pill"])
         .build();
     let pick_btn = gtk::Button::builder()
-        .label("Area or Window…")
+        .label("GNOME Picker…")
         .action_name("app.capture-pick")
         .css_classes(["pill"])
         .build();
@@ -58,6 +65,7 @@ fn build_window(app: &adw::Application) {
         .margin_top(12)
         .margin_bottom(18)
         .build();
+    buttons.append(&area_btn);
     buttons.append(&full_btn);
     buttons.append(&pick_btn);
 
@@ -80,34 +88,51 @@ fn build_window(app: &adw::Application) {
         .build();
 
     let ui = Ui { window: window.clone(), toasts, preview, status };
-    for (name, mode) in [("capture-full", capture::Mode::Fullscreen), ("capture-pick", capture::Mode::Interactive)] {
-        let action = gio::SimpleAction::new(name, None);
-        let ui = ui.clone();
-        action.connect_activate(move |action, _| {
-            let (action, ui) = (action.clone(), ui.clone());
+    let modes = [
+        ("capture-area", capture::Mode::Area),
+        ("capture-full", capture::Mode::Fullscreen),
+        ("capture-pick", capture::Mode::Interactive),
+    ];
+    let actions: Vec<gio::SimpleAction> = modes.iter().map(|(name, _)| gio::SimpleAction::new(name, None)).collect();
+    for (action, (_, mode)) in actions.iter().zip(modes) {
+        let (ui_c, app_c, all_c) = (ui.clone(), app.clone(), actions.clone());
+        action.connect_activate(move |_, _| {
+            let (ui, app, all) = (ui_c.clone(), app_c.clone(), all_c.clone());
+            // One capture at a time: grey out every capture button meanwhile.
             glib::spawn_future_local(async move {
-                action.set_enabled(false);
-                run_capture(mode, &ui).await;
-                action.set_enabled(true);
+                all.iter().for_each(|a| a.set_enabled(false));
+                run_capture(mode, &app, &ui).await;
+                all.iter().for_each(|a| a.set_enabled(true));
             });
         });
-        app.add_action(&action);
+        app.add_action(action);
     }
 
     window.present();
 }
 
-async fn run_capture(mode: capture::Mode, ui: &Ui) {
+async fn run_capture(mode: capture::Mode, app: &adw::Application, ui: &Ui) {
     let window = &ui.window;
-    // Keep our own window out of a fullscreen shot. Making it transparent
-    // instead of hiding it keeps focus, so the window does not jump around.
-    if mode == capture::Mode::Fullscreen {
-        window.set_opacity(0.0);
+    // Keep our own window out of the shot. It has to be hidden: at opacity 0
+    // GNOME still showed it in the capture, as an empty dark frame.
+    if mode != capture::Mode::Interactive {
+        window.set_visible(false);
         glib::timeout_future(Duration::from_millis(350)).await;
     }
-    let result = capture::take(mode, (mode == capture::Mode::Interactive).then_some(window)).await;
-    window.set_opacity(1.0);
+    let result = match mode {
+        capture::Mode::Area => capture_area(app, window).await,
+        _ => capture::take(mode, (mode == capture::Mode::Interactive).then_some(window)).await.map(Some),
+    };
     window.present();
+
+    let result = match result {
+        Ok(Some(shot)) => Ok(shot),
+        Ok(None) => {
+            eprintln!("shotter: capture cancelled");
+            return;
+        }
+        Err(e) => Err(e),
+    };
 
     match result {
         Ok(shot) => {
@@ -134,5 +159,15 @@ async fn run_capture(mode: capture::Mode, ui: &Ui) {
             eprintln!("shotter: {msg}");
             ui.toasts.add_toast(adw::Toast::builder().title(msg).use_markup(false).build());
         }
+    }
+}
+
+/// Freeze the desktop, let the user select, then crop and save.
+/// `Ok(None)` means the user cancelled.
+async fn capture_area(app: &adw::Application, window: &adw::ApplicationWindow) -> Result<Option<capture::Shot>, String> {
+    let desktop = capture::frozen_desktop().await?;
+    match area::select(app.upcast_ref(), &desktop, Some(window)).await {
+        area::Outcome::Area(rect) => capture::save_texture(&capture::crop(&desktop, rect)).map(Some),
+        area::Outcome::Cancelled => Ok(None),
     }
 }

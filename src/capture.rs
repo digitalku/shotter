@@ -2,7 +2,7 @@
 //!
 //! On Wayland an app may not read the screen itself, so the portal takes the
 //! picture and hands back a file URI. We then move that file to our own
-//! location and load it as a texture.
+//! location (or load it, crop it and save the result).
 
 use std::path::{Path, PathBuf};
 
@@ -11,6 +11,8 @@ use gtk::{gdk, gio, glib, prelude::*};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
+    /// Freeze the screen and let the user drag a rectangle in our overlay.
+    Area,
     /// Whole screen, no dialog (GNOME may ask for permission the first time).
     Fullscreen,
     /// GNOME's own screenshot UI (area, window or screen).
@@ -22,14 +24,24 @@ pub struct Shot {
     pub texture: gdk::Texture,
 }
 
-pub async fn take(mode: Mode, parent: Option<&impl IsA<gtk::Native>>) -> Result<Shot, String> {
+/// A rectangle in texture pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PixelRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+/// Ask the portal for a screenshot and return the file it wrote.
+pub async fn portal_file(interactive: bool, parent: Option<&impl IsA<gtk::Native>>) -> Result<PathBuf, String> {
     let identifier = match parent {
         Some(p) => WindowIdentifier::from_native(p).await,
         None => None,
     };
     let response = Screenshot::request()
         .identifier(identifier)
-        .interactive(mode == Mode::Interactive)
+        .interactive(interactive)
         .modal(true)
         .send()
         .await
@@ -37,12 +49,60 @@ pub async fn take(mode: Mode, parent: Option<&impl IsA<gtk::Native>>) -> Result<
         .response()
         .map_err(|e| format!("Screenshot cancelled or denied: {e}"))?;
 
-    let source = gio::File::for_uri(response.uri().as_str())
+    gio::File::for_uri(response.uri().as_str())
         .path()
-        .ok_or("The portal returned a URI that is not a local file")?;
+        .ok_or_else(|| "The portal returned a URI that is not a local file".into())
+}
+
+/// Full screen or GNOME picker: keep the portal's file under our name.
+pub async fn take(mode: Mode, parent: Option<&impl IsA<gtk::Native>>) -> Result<Shot, String> {
+    debug_assert!(mode != Mode::Area, "area capture goes through area::select");
+    let source = portal_file(mode == Mode::Interactive, parent).await?;
     let path = move_to_screenshots_dir(&source)?;
-    let texture = gdk::Texture::from_filename(&path).map_err(|e| format!("Could not load the image: {e}"))?;
+    let texture = load(&path)?;
     Ok(Shot { path, texture })
+}
+
+/// Grab the whole desktop to show it frozen; the portal's file is only an
+/// intermediate, so it is removed once loaded.
+pub async fn frozen_desktop() -> Result<gdk::Texture, String> {
+    let source = portal_file(false, None::<&gtk::Window>).await?;
+    let texture = load(&source);
+    let _ = std::fs::remove_file(&source);
+    texture
+}
+
+pub fn load(path: &Path) -> Result<gdk::Texture, String> {
+    gdk::Texture::from_filename(path).map_err(|e| format!("Could not load the image: {e}"))
+}
+
+/// Copy a sub-rectangle of `texture` into a new texture.
+pub fn crop(texture: &gdk::Texture, rect: PixelRect) -> gdk::Texture {
+    let x = rect.x.clamp(0, texture.width() - 1);
+    let y = rect.y.clamp(0, texture.height() - 1);
+    let w = rect.width.clamp(1, texture.width() - x);
+    let h = rect.height.clamp(1, texture.height() - y);
+
+    let mut downloader = gdk::TextureDownloader::new(texture);
+    downloader.set_format(gdk::MemoryFormat::R8g8b8a8);
+    let (bytes, stride) = downloader.download_bytes();
+
+    let row_len = w as usize * 4;
+    let mut out = Vec::with_capacity(row_len * h as usize);
+    for row in y..y + h {
+        let start = row as usize * stride + x as usize * 4;
+        out.extend_from_slice(&bytes[start..start + row_len]);
+    }
+    gdk::MemoryTexture::new(w, h, gdk::MemoryFormat::R8g8b8a8, &glib::Bytes::from_owned(out), row_len).upcast()
+}
+
+/// Write `texture` as a PNG in the screenshots folder.
+pub fn save_texture(texture: &gdk::Texture) -> Result<Shot, String> {
+    let path = target_path()?;
+    texture
+        .save_to_png(&path)
+        .map_err(|e| format!("Could not save to {}: {e}", path.display()))?;
+    Ok(Shot { path, texture: texture.clone() })
 }
 
 /// `~/Pictures/Screenshots/Shotter <date>.png`
