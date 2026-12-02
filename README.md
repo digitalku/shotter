@@ -42,7 +42,14 @@ Wayland without extra permissions.
 
 ## Get it
 
-A Flatpak from the Digitalku remote is planned. Until then, build it from source.
+Install the Flatpak from the [Digitalku remote](https://flatpak.digitalku.com), which also brings updates through
+GNOME Software:
+
+```bash
+flatpak install https://flatpak.digitalku.com/com.digitalku.shotter.flatpakref
+```
+
+Or build it from source.
 
 ### Build from source
 
@@ -113,6 +120,7 @@ src/
   tray.rs       the top-bar icon and its menu
   settings.rs   preferences in ~/.config/shotter/settings.ini
 data/           icons and the desktop entry
+packaging/      the Flatpak: manifest, metainfo, build scripts
 Sources/        the original macOS app (Swift), kept for reference
 ```
 
@@ -121,6 +129,10 @@ Sources/        the original macOS app (Swift), kept for reference
   draws sample annotations and renders the editor to a PNG, and `SHOTTER_TEST_TRIM="start,end,snapshot,save"` sets a trim range. Each one prints what
   it did to the terminal.
 - **App ID:** `com.digitalku.shotter`.
+- **Flatpak:** `packaging/flatpak/build-local.sh` builds the working tree and installs it from the local remote
+  `shotter-local`. `packaging/flatpak/build-release.sh` builds a tagged release for the Digitalku remote, whose
+  repository (`digitalku-flatpak`) has the rest of the release steps. Both need `org.flatpak.Builder`, `org.gnome.Sdk//51`
+  and `org.freedesktop.Sdk.Extension.rust-stable//26.08` from Flathub.
 
 ## License
 

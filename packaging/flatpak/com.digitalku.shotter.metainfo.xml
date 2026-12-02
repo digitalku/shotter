@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.digitalku.shotter</id>
+  <name>Shotter</name>
+  <summary>Take screenshots and screen recordings, then edit or trim them</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <developer id="com.digitalku">
+    <name>Digitalku</name>
+  </developer>
+  <description>
+    <p>
+      Shotter captures the screen on GNOME. A screenshot is copied, saved and opened in an editor
+      where you can mark it up; a recording opens in a trimmer where you cut off the start and the
+      end.
+    </p>
+    <ul>
+      <li>Screenshots of an area, a window or the whole screen, or a quick area dragged on a frozen screen</li>
+      <li>Crop, arrows, boxes, text, pen, highlighter and pixelate, in seven colours and twelve sizes</li>
+      <li>Recordings of a monitor, a window or an area, with system audio, the microphone or both</li>
+      <li>A trimmer that cuts exactly to the frame</li>
+      <li>An icon in the top bar, which stops a recording with a double-click</li>
+      <li>Upload a picture or a video and get a link to paste into a chat</li>
+    </ul>
+    <p>
+      Shotter captures through the desktop's own portals, so GNOME asks before anything on the
+      screen is shared. Nothing leaves your computer unless you choose Upload.
+    </p>
+  </description>
+  <launchable type="desktop-id">com.digitalku.shotter.desktop</launchable>
+  <provides>
+    <binary>shotter</binary>
+  </provides>
+  <url type="homepage">https://github.com/digitalku/shotter</url>
+  <url type="bugtracker">https://github.com/digitalku/shotter/issues</url>
+  <url type="vcs-browser">https://github.com/digitalku/shotter</url>
+  <branding>
+    <color type="primary" scheme_preference="light">#ffd9d4</color>
+    <color type="primary" scheme_preference="dark">#4a1714</color>
+  </branding>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <requires>
+    <display_length compare="ge">768</display_length>
+  </requires>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-12-03">
+      <description>
+        <p>The first release.</p>
+      </description>
+    </release>
+  </releases>
+</component>

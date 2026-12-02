@@ -1,0 +1,65 @@
+# The Flatpak of Shotter, published on the Digitalku remote
+# (flatpak.digitalku.com). build-release.sh builds a tagged release from it,
+# build-local.sh the working tree. Both copy the tree to scratch/flatpak/src
+# with the crates vendored, so the build needs no network.
+#
+# The runtime already carries what Shotter runs: gst-launch-1.0 with
+# pipewiresrc, pulsesrc and avenc_aac, ffmpeg, and x264 (as x264enc and in
+# ffmpeg) from org.freedesktop.Platform.codecs-extra, which Flatpak installs
+# with the runtime. Only wl-copy is added.
+app-id: com.digitalku.shotter
+runtime: org.gnome.Platform
+runtime-version: '51'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: shotter
+
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # System audio and the microphone, recorded through PipeWire's pulse server.
+  - --socket=pulseaudio
+  # Uploading to Catbox or Litterbox.
+  - --share=network
+  # Where captures and recordings are saved, and trimmed copies beside them.
+  # Files elsewhere come through the file chooser portal.
+  - --filesystem=xdg-pictures
+  - --filesystem=xdg-videos
+  # The icon in the top bar, through GNOME's AppIndicator extension.
+  - --talk-name=org.kde.StatusNotifierWatcher
+
+modules:
+  # wl-copy keeps a copied capture on the clipboard after Shotter's window
+  # goes, which GTK's clipboard does not (src/clipboard.rs).
+  - name: wl-clipboard
+    buildsystem: meson
+    config-opts:
+      - -Dzshcompletiondir=no
+      - -Dfishcompletiondir=no
+    cleanup:
+      - /share
+    sources:
+      - type: archive
+        url: https://github.com/bugaevc/wl-clipboard/archive/refs/tags/v2.2.1.tar.gz
+        sha256: 6eb8081207fb5581d1d82c4bcd9587205a31a3d47bea3ebeb7f41aa1143783eb
+
+  - name: shotter
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      env:
+        CARGO_HOME: /run/build/shotter/cargo
+    build-commands:
+      - cargo --offline build --release --locked
+      - install -Dm755 target/release/shotter /app/bin/shotter
+      - install -Dm644 data/com.digitalku.shotter.desktop /app/share/applications/com.digitalku.shotter.desktop
+      - install -Dm644 packaging/flatpak/com.digitalku.shotter.metainfo.xml /app/share/metainfo/com.digitalku.shotter.metainfo.xml
+      - install -Dm644 data/icons/hicolor/scalable/apps/com.digitalku.shotter.svg /app/share/icons/hicolor/scalable/apps/com.digitalku.shotter.svg
+      - install -Dm644 data/icons/hicolor/symbolic/apps/com.digitalku.shotter-symbolic.svg /app/share/icons/hicolor/symbolic/apps/com.digitalku.shotter-symbolic.svg
+      - for icon in data/icons/hicolor/scalable/actions/*.svg; do install -Dm644 "$icon" "/app/share/icons/hicolor/scalable/actions/${icon##*/}"; done
+    sources:
+      - type: dir
+        path: ../../scratch/flatpak/src
