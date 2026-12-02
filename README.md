@@ -30,6 +30,11 @@ Wayland without extra permissions.
   `~/Videos/Screencasts`.
 - **Trimmer:** opens when a recording stops. Drag two handles to choose the part to keep, preview it, and save it as a
   new file. The cut is exact to the frame.
+- **Upload:** the share button in the trimmer and the editor uploads the video or picture to
+  [Catbox](https://catbox.moe) and copies the link, ready to paste into a chat. In the trimmer it uploads the kept
+  part, saved first like Save does. Catbox takes files up to 200 MB and keeps them until they go two years without a
+  view. Bigger files, up to 1 GB, can go to Litterbox instead, which deletes them after three days. Anyone with a link
+  can open the file, and anonymous uploads cannot be deleted, so keep private material off them.
 
 ## Get it
 
@@ -72,12 +77,13 @@ To add Shotter to Activities for your user, with its icon and a desktop entry, r
 | Text | T | | Save As | Ctrl+Shift+S |
 | Pen | P | | View at 100% | Ctrl+1 |
 | Highlighter | H | | | |
-| Pixelate | B | | | |
+| Pixelate | B | | Upload | Ctrl+U |
 
 **Delete** removes the selected drawing, and **Esc** cancels what you are drawing.
 
 **Trimmer:** **Space** plays the kept part, **I** and **O** set its start and end at the playhead, **←** and **→** step
-one second (with **Shift**, a tenth), and **Home** and **End** jump to the start and end. **Ctrl+S** saves.
+one second (with **Shift**, a tenth), and **Home** and **End** jump to the start and end. **Ctrl+S** saves, and
+**Ctrl+U** uploads.
 
 ## Known limits
 
@@ -98,6 +104,7 @@ src/
   editor/       annotation editor: document and history, rendering, window
   record.rs     screencast portal, GStreamer pipeline, audio, MP4 output
   trim.rs       trimmer window and ffmpeg export
+  upload.rs     uploading to Catbox or Litterbox
   settings.rs   preferences in ~/.config/shotter/settings.ini
 data/           icons and the desktop entry
 Sources/        the original macOS app (Swift), kept for reference

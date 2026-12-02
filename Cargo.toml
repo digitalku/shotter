@@ -9,3 +9,4 @@ ashpd = { version = "0.14.3", default-features = false, features = ["gtk4", "asy
 futures-channel = "0.3.34"
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 gtk = { version = "0.11.5", package = "gtk4", features = ["v4_14"] }
+ureq = "3.5.2"

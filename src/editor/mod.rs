@@ -232,10 +232,12 @@ pub fn open(app: &adw::Application, path: PathBuf, texture: &gdk::Texture) {
         .tooltip_text("Copy to clipboard (Ctrl+C)")
         .action_name("win.copy")
         .build();
-    let save_as_btn = icon_button("document-save-as-symbolic", "Save As… (Ctrl+Shift+S)", "win.save-as");
+    let save_as_btn = icon_button("com.digitalku.shotter.save-as-symbolic", "Save As… (Ctrl+Shift+S)", "win.save-as");
+    let upload_btn = icon_button("com.digitalku.shotter.upload-symbolic", "Upload and copy the link (Ctrl+U)", "win.upload");
     header.pack_end(&save_btn);
     header.pack_end(&copy_btn);
     header.pack_end(&save_as_btn);
+    header.pack_end(&upload_btn);
     let zoom_btn = gtk::ToggleButton::builder()
         .label("100%")
         .tooltip_text("Show at actual size (Ctrl+1)")
@@ -355,6 +357,18 @@ impl Editor {
             let ed = ed.clone();
             glib::spawn_future_local(async move { ed.save_as().await });
         });
+        let upload = gio::SimpleAction::new("upload", None);
+        let w = weak(self);
+        upload.connect_activate(move |action, _| {
+            let Some(ed) = w.upgrade() else { return };
+            let action = action.clone();
+            action.set_enabled(false);
+            glib::spawn_future_local(async move {
+                ed.upload().await;
+                action.set_enabled(true);
+            });
+        });
+        self.window.add_action(&upload);
     }
 
     fn connect_toolbar(self: &Rc<Self>, bar: &gtk::Box) {
@@ -787,6 +801,20 @@ impl Editor {
         self.toast("Copied to clipboard".into());
     }
 
+    /// Upload the picture as it looks now, annotations included, without
+    /// saving it: it is written to a temporary file that is removed after.
+    async fn upload(&self) {
+        static UPLOADS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = UPLOADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let temp = glib::tmp_dir().join(format!("shotter-upload-{}-{n}.png", std::process::id()));
+        if let Err(e) = self.rendered().save_to_png(&temp) {
+            self.toast(format!("Could not prepare the upload: {e}"));
+            return;
+        }
+        crate::upload::share(self.window.upcast_ref(), &self.toasts, &temp).await;
+        let _ = std::fs::remove_file(&temp);
+    }
+
     /// Overwrite the capture file. Returns whether it worked.
     fn save(&self) -> bool {
         let path = self.state.borrow().path.clone();
@@ -1095,4 +1123,5 @@ fn set_accels(app: &adw::Application) {
     app.set_accels_for_action("win.save", &["<Control>s"]);
     app.set_accels_for_action("win.save-as", &["<Control><Shift>s"]);
     app.set_accels_for_action("win.actual-size", &["<Control>1"]);
+    app.set_accels_for_action("win.upload", &["<Control>u"]);
 }

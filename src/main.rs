@@ -5,6 +5,7 @@ mod editor;
 mod record;
 mod settings;
 mod trim;
+mod upload;
 
 use std::{cell::RefCell, rc::Rc, time::Duration};
 

@@ -48,6 +48,7 @@ struct State {
     /// jump when grabbed off-centre.
     grab_offset: f64,
     export: Option<gio::Subprocess>,
+    uploading: bool,
     closing: bool,
     test: Option<String>,
 }
@@ -69,6 +70,7 @@ struct Trim {
     progress: gtk::ProgressBar,
     save: gio::SimpleAction,
     save_as: gio::SimpleAction,
+    upload: gio::SimpleAction,
     source: PathBuf,
     state: RefCell<State>,
 }
@@ -77,6 +79,7 @@ pub fn open(app: &adw::Application, path: PathBuf) {
     install_css();
     app.set_accels_for_action("win.save", &["<Control>s"]);
     app.set_accels_for_action("win.save-as", &["<Control><Shift>s"]);
+    app.set_accels_for_action("win.upload", &["<Control>u"]);
 
     let media = gtk::MediaFile::for_filename(&path);
     let video = gtk::Picture::builder()
@@ -148,12 +151,18 @@ pub fn open(app: &adw::Application, path: PathBuf) {
         .css_classes(["suggested-action"])
         .build();
     let save_as_btn = gtk::Button::builder()
-        .icon_name("document-save-as-symbolic")
+        .icon_name("com.digitalku.shotter.save-as-symbolic")
         .tooltip_text("Save As… (Ctrl+Shift+S)")
         .action_name("win.save-as")
         .build();
+    let upload_btn = gtk::Button::builder()
+        .icon_name("com.digitalku.shotter.upload-symbolic")
+        .tooltip_text("Upload and copy the link (Ctrl+U)")
+        .action_name("win.upload")
+        .build();
     header.pack_end(&save_btn);
     header.pack_end(&save_as_btn);
+    header.pack_end(&upload_btn);
 
     let view = adw::ToolbarView::new();
     view.add_top_bar(&header);
@@ -178,6 +187,7 @@ pub fn open(app: &adw::Application, path: PathBuf) {
         progress,
         save: gio::SimpleAction::new("save", None),
         save_as: gio::SimpleAction::new("save-as", None),
+        upload: gio::SimpleAction::new("upload", None),
         source: path,
         state: RefCell::new(State {
             test: std::env::var("SHOTTER_TEST_TRIM").ok().filter(|s| !s.is_empty()),
@@ -217,9 +227,18 @@ impl Trim {
         add(&gio::SimpleAction::new("set-end", None), |t| t.set_end(t.media.timestamp()));
         add(&self.save, |t| {
             let out = record::unique(default_output(&t.source));
-            t.export_to(out);
+            t.export_to(out, false);
         });
         add(&self.save_as, |t| t.save_as());
+        add(&self.upload, |t| {
+            if t.state.borrow().is_cut() {
+                // Uploads what is kept, after saving it like Save does.
+                let out = record::unique(default_output(&t.source));
+                t.export_to(out, true);
+            } else {
+                t.upload_file(t.source.clone());
+            }
+        });
     }
 
     fn connect_media(self: &Rc<Self>) {
@@ -570,6 +589,7 @@ impl Trim {
         let can_save = st.is_cut() && st.export.is_none();
         self.save.set_enabled(can_save);
         self.save_as.set_enabled(can_save);
+        self.upload.set_enabled(st.duration > 0 && st.export.is_none() && !st.uploading);
         drop(st);
         self.refresh_position();
     }
@@ -599,11 +619,12 @@ impl Trim {
             if path.extension().is_none() {
                 path.set_extension("mp4");
             }
-            t.export_to(path);
+            t.export_to(path, false);
         });
     }
 
-    fn export_to(self: &Rc<Self>, out: PathBuf) {
+    /// Save the kept part to `out`, then upload it if `upload`.
+    fn export_to(self: &Rc<Self>, out: PathBuf, upload: bool) {
         let (start, end) = {
             let st = self.state.borrow();
             if !st.is_cut() || st.export.is_some() {
@@ -687,9 +708,25 @@ impl Trim {
                 let _ = gio::AppInfo::launch_default_for_uri(&uri, None::<&gio::AppLaunchContext>);
             });
             t.toasts.add_toast(toast);
-            if std::env::var("SHOTTER_TEST_TRIM").is_ok_and(|s| s.contains("save")) {
+            if upload {
+                t.upload_file(out);
+            } else if std::env::var("SHOTTER_TEST_TRIM").is_ok_and(|s| s.contains("save")) {
                 t.window.close();
             }
+        });
+    }
+
+    fn upload_file(self: &Rc<Self>, path: PathBuf) {
+        if std::mem::replace(&mut self.state.borrow_mut().uploading, true) {
+            return;
+        }
+        self.media.pause();
+        self.refresh();
+        let t = self.clone();
+        glib::spawn_future_local(async move {
+            crate::upload::share(t.window.upcast_ref(), &t.toasts, &path).await;
+            t.state.borrow_mut().uploading = false;
+            t.refresh();
         });
     }
 
