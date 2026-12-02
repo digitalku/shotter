@@ -142,6 +142,15 @@ pub async fn start(area: Option<LogicalRect>, audio: Audio) -> Result<Recording,
     let session = proxy.create_session(Default::default()).await.map_err(portal_err)?;
 
     let modes = proxy.available_cursor_modes().await.unwrap_or(CursorMode::HIDDEN);
+    // Seen after GNOME's portal backend crashed and restarted: the portal
+    // stays up but offers nothing until it is restarted too.
+    if modes.is_empty() {
+        return Err(Failure::Error(
+            "Screen recording is unavailable: GNOME's screen sharing portal offers nothing. \
+             Run “systemctl --user restart xdg-desktop-portal”, or log out and back in."
+                .into(),
+        ));
+    }
     let cursor = if modes.contains(CursorMode::EMBEDDED) { CursorMode::EMBEDDED } else { CursorMode::HIDDEN };
     let token = area.and_then(|_| std::fs::read_to_string(token_path()).ok());
     let options = SelectSourcesOptions::default()
