@@ -22,9 +22,9 @@ Wayland without extra permissions.
 - **Screenshots:** GNOME's own screenshot tool (area, window, or screen), the full screen in one click, or Quick Area,
   which freezes the screen and lets you drag a rectangle. Each capture is copied to the clipboard and saved to
   `~/Pictures/Screenshots`.
-- **Editor:** crop, arrow, rectangle, text, pen, highlighter, and pixelate, in seven colours and three sizes. Select and
-  move what you drew, undo and redo, and view at 100% for a pixel-exact look. Save over the capture, save as a new
-  file, or copy.
+- **Editor:** crop, arrow, rectangle, text, pen, highlighter, and pixelate, in seven colours and twelve sizes. The
+  tool, colour, and size you used last are there again next time. Select and move what you drew, undo and redo, and
+  view at 100% for a pixel-exact look. Save over the capture, save as a new file, or copy.
 - **Screen recording:** a monitor or window through GNOME's sharing dialog, or a selected area of the screen. Audio
   can be off, system audio, the microphone, or both mixed together. Recordings are H.264 and AAC in MP4, saved to
   `~/Videos/Screencasts`.
@@ -79,7 +79,8 @@ To add Shotter to Activities for your user, with its icon and a desktop entry, r
 | Highlighter | H | | | |
 | Pixelate | B | | Upload | Ctrl+U |
 
-**Delete** removes the selected drawing, and **Esc** cancels what you are drawing.
+**[** and **]** make strokes and text smaller and bigger, **Delete** removes the selected drawing, and **Esc**
+cancels what you are drawing.
 
 **Trimmer:** **Space** plays the kept part, **I** and **O** set its start and end at the playhead, **←** and **→** step
 one second (with **Shift**, a tenth), and **Home** and **End** jump to the start and end. **Ctrl+S** saves, and

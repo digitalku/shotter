@@ -12,7 +12,7 @@ use std::{
 use adw::prelude::*;
 use gtk::{cairo, gdk, gio, glib};
 
-use crate::clipboard;
+use crate::{clipboard, settings};
 use doc::{Annotation, Doc, History, Point, Rect, Rgba, Shape};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,9 +91,15 @@ const COLORS: [(&str, Rgba); 7] = [
     ("Black", Rgba::hex(0x000000)),
     ("White", Rgba::hex(0xffffff)),
 ];
-const WIDTHS: [(&str, f64); 3] = [("S", 0.5), ("M", 1.0), ("L", 2.0)];
-/// Text size per width step, as a multiple of the base stroke width.
-const TEXT_SIZES: [f64; 3] = [4.5, 6.0, 9.0];
+/// Stroke and text size, in steps on the size slider.
+const SIZES: (f64, f64) = (1.0, 12.0);
+const DEFAULT_SIZE: f64 = 3.0;
+
+/// Stroke width at slider step `size`, as a multiple of the picture's base
+/// width: 1.5 at step 1, then a quarter more per step, up to 4.25 at 12.
+fn size_factor(size: f64) -> f64 {
+    (size + 5.0) / 4.0
+}
 /// Space around the image inside the canvas, in logical pixels.
 const MARGIN: f64 = 16.0;
 
@@ -127,7 +133,7 @@ struct State {
     history: History,
     tool: Tool,
     color: Rgba,
-    width_step: usize,
+    size: f64,
     base_width: f64,
     draft: Option<Annotation>,
     gesture: Gesture,
@@ -145,11 +151,11 @@ struct State {
 
 impl State {
     fn width(&self) -> f64 {
-        self.base_width * WIDTHS[self.width_step].1
+        self.base_width * size_factor(self.size)
     }
 
     fn text_size(&self) -> f64 {
-        self.base_width * TEXT_SIZES[self.width_step]
+        self.base_width * (3.0 + 3.0 * size_factor(self.size))
     }
 
     /// The part of the image the canvas shows: everything while cropping
@@ -193,6 +199,42 @@ struct Editor {
     delete: gio::SimpleAction,
     popover: gtk::Popover,
     entry: gtk::Entry,
+    size_scale: gtk::Scale,
+}
+
+/// Tool, colour and size, remembered from one editor to the next.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Style {
+    tool: Tool,
+    color: usize,
+    size: f64,
+}
+
+impl Style {
+    fn load() -> Style {
+        Style::parse(
+            settings::get("editor-tool").as_deref(),
+            settings::get("editor-color").as_deref(),
+            settings::get("editor-size").as_deref(),
+        )
+    }
+
+    /// Anything missing or unknown falls back to the defaults. Crop is not
+    /// restored: an editor should not open in the middle of a crop.
+    fn parse(tool: Option<&str>, color: Option<&str>, size: Option<&str>) -> Style {
+        let tool = tool
+            .and_then(|s| s.chars().next())
+            .and_then(|c| Tool::ALL.into_iter().find(|t| t.key() == c))
+            .filter(|&t| t != Tool::Crop)
+            .unwrap_or(Tool::Arrow);
+        let color = color.and_then(|s| s.parse().ok()).filter(|&i| i < COLORS.len()).unwrap_or(0);
+        let size = size
+            .and_then(|s| s.parse::<f64>().ok())
+            .filter(|v| (SIZES.0..=SIZES.1).contains(v))
+            .map(f64::round)
+            .unwrap_or(DEFAULT_SIZE);
+        Style { tool, color, size }
+    }
 }
 
 /// Open an editor for a capture that is already saved at `path`.
@@ -215,7 +257,8 @@ pub fn open(app: &adw::Application, path: PathBuf, texture: &gdk::Texture) {
     let popover = gtk::Popover::builder().child(&entry).autohide(true).build();
     popover.set_parent(&canvas);
 
-    let (tool_bar, tool_buttons) = tool_bar();
+    let style = Style::load();
+    let (tool_bar, tool_buttons, size_scale) = tool_bar(&style);
     let header = adw::HeaderBar::new();
     let undo_btn = icon_button("edit-undo-symbolic", "Undo (Ctrl+Z)", "win.undo");
     let redo_btn = icon_button("edit-redo-symbolic", "Redo (Ctrl+Shift+Z)", "win.redo");
@@ -271,9 +314,9 @@ pub fn open(app: &adw::Application, path: PathBuf, texture: &gdk::Texture) {
             doc: Doc::default(),
             saved: Doc::default(),
             history: History::new(),
-            tool: Tool::Arrow,
-            color: COLORS[0].1,
-            width_step: 1,
+            tool: style.tool,
+            color: COLORS[style.color].1,
+            size: style.size,
             base_width,
             draft: None,
             gesture: Gesture::None,
@@ -295,6 +338,7 @@ pub fn open(app: &adw::Application, path: PathBuf, texture: &gdk::Texture) {
         delete,
         popover,
         entry,
+        size_scale,
     });
 
     // Callbacks only hold weak references, so the window owns the editor:
@@ -308,7 +352,8 @@ pub fn open(app: &adw::Application, path: PathBuf, texture: &gdk::Texture) {
     ed.connect_text_entry();
     ed.connect_keys();
     ed.connect_close();
-    ed.set_tool(Tool::Arrow);
+    ed.select_tool_button(style.tool);
+    ed.set_tool(style.tool);
     ed.sync();
 
     if let Some(spec) = std::env::var("SHOTTER_TEST_EDITOR").ok().filter(|s| !s.is_empty()) {
@@ -383,7 +428,13 @@ impl Editor {
                 }
             });
         }
-        // Colour and width toggles carry their index in the widget name.
+        let w = weak(self);
+        self.size_scale.connect_value_changed(move |scale| {
+            if let Some(ed) = w.upgrade() {
+                ed.set_size(scale.value().round());
+            }
+        });
+        // Colour toggles carry their index in the widget name.
         let mut child = bar.first_child();
         while let Some(c) = child {
             if let Some(b) = c.downcast_ref::<gtk::ToggleButton>() {
@@ -395,14 +446,7 @@ impl Editor {
                             && let Some(ed) = w.upgrade()
                         {
                             ed.set_color(COLORS[i].1);
-                        }
-                    });
-                } else if let Some(i) = name.strip_prefix("width-").and_then(|s| s.parse::<usize>().ok()) {
-                    b.connect_toggled(move |b| {
-                        if b.is_active()
-                            && let Some(ed) = w.upgrade()
-                        {
-                            ed.set_width(i);
+                            settings::set("editor-color", &i.to_string());
                         }
                     });
                 }
@@ -481,6 +525,10 @@ impl Editor {
                     ed.escape();
                     glib::Propagation::Stop
                 }
+                gdk::Key::bracketleft | gdk::Key::bracketright if plain => {
+                    ed.step_size(if key == gdk::Key::bracketleft { -1.0 } else { 1.0 });
+                    glib::Propagation::Stop
+                }
                 _ if plain => {
                     let ch = key.to_unicode().map(|c| c.to_ascii_lowercase());
                     match Tool::ALL.iter().find(|t| Some(t.key()) == ch) {
@@ -524,6 +572,9 @@ impl Editor {
             let mut st = self.state.borrow_mut();
             st.tool = tool;
             st.draft = None;
+            if tool != Tool::Crop {
+                settings::set("editor-tool", &tool.key().to_string());
+            }
             st.gesture = Gesture::None;
             if tool != Tool::Select {
                 st.selected = None;
@@ -542,11 +593,21 @@ impl Editor {
         });
     }
 
-    fn set_width(&self, step: usize) {
+    fn set_size(&self, size: f64) {
+        if self.state.borrow().size == size {
+            return;
+        }
+        settings::set("editor-size", &size.to_string());
         self.restyle(|st, i| {
-            st.width_step = step;
+            st.size = size;
             i.is_some()
         });
+    }
+
+    /// `[` and `]` step the size slider, which calls `set_size`.
+    fn step_size(&self, by: f64) {
+        let v = (self.size_scale.value() + by).clamp(SIZES.0, SIZES.1);
+        self.size_scale.set_value(v);
     }
 
     /// Apply a style change; when `f` reports that the selected annotation
@@ -1034,7 +1095,7 @@ fn icon_button(icon: &str, tooltip: &str, action: &str) -> gtk::Button {
 }
 
 /// Bottom bar: tools, colours, stroke widths.
-fn tool_bar() -> (gtk::Box, Vec<(Tool, gtk::ToggleButton)>) {
+fn tool_bar(style: &Style) -> (gtk::Box, Vec<(Tool, gtk::ToggleButton)>, gtk::Scale) {
     let bar = gtk::Box::builder()
         .spacing(6)
         .margin_start(8)
@@ -1068,7 +1129,7 @@ fn tool_bar() -> (gtk::Box, Vec<(Tool, gtk::ToggleButton)>) {
             .name(format!("color-{i}"))
             .css_classes(["swatch", &format!("swatch-{i}")])
             .valign(gtk::Align::Center)
-            .active(i == 0)
+            .active(i == style.color)
             .build();
         b.set_group(first.as_ref());
         first.get_or_insert_with(|| b.clone());
@@ -1076,19 +1137,19 @@ fn tool_bar() -> (gtk::Box, Vec<(Tool, gtk::ToggleButton)>) {
     }
     bar.append(&gtk::Separator::new(gtk::Orientation::Vertical));
 
-    let mut first: Option<gtk::ToggleButton> = None;
-    for (i, (name, _)) in WIDTHS.iter().enumerate() {
-        let b = gtk::ToggleButton::builder()
-            .label(*name)
-            .tooltip_text(format!("Stroke and text size {name}"))
-            .name(format!("width-{i}"))
-            .active(i == 1)
-            .build();
-        b.set_group(first.as_ref());
-        first.get_or_insert_with(|| b.clone());
-        bar.append(&b);
-    }
-    (bar, buttons)
+    let size = gtk::Scale::with_range(gtk::Orientation::Horizontal, SIZES.0, SIZES.1, 1.0);
+    size.set_value(style.size);
+    size.set_round_digits(0);
+    size.set_digits(0);
+    size.set_draw_value(true);
+    size.set_value_pos(gtk::PositionType::Right);
+    size.set_width_request(150);
+    size.set_valign(gtk::Align::Center);
+    size.set_tooltip_text(Some("Stroke and text size ([ and ])"));
+    size.update_property(&[gtk::accessible::Property::Label("Size")]);
+    bar.append(&gtk::Image::from_icon_name("com.digitalku.shotter.size-symbolic"));
+    bar.append(&size);
+    (bar, buttons, size)
 }
 
 fn install_css() {
@@ -1125,4 +1186,24 @@ fn set_accels(app: &adw::Application) {
     app.set_accels_for_action("win.save-as", &["<Control><Shift>s"]);
     app.set_accels_for_action("win.actual-size", &["<Control>1"]);
     app.set_accels_for_action("win.upload", &["<Control>u"]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_style_is_restored() {
+        let st = Style::parse(Some("p"), Some("4"), Some("7"));
+        assert_eq!(st, Style { tool: Tool::Pen, color: 4, size: 7.0 });
+    }
+
+    #[test]
+    fn unknown_or_missing_style_falls_back() {
+        let default = Style { tool: Tool::Arrow, color: 0, size: DEFAULT_SIZE };
+        assert_eq!(Style::parse(None, None, None), default);
+        assert_eq!(Style::parse(Some("c"), Some("99"), Some("40")), default);
+        assert_eq!(Style::parse(Some("?"), Some("x"), Some("NaN")), default);
+    }
+
 }
