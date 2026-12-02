@@ -13,6 +13,10 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 
 const APP_ID: &str = "com.digitalku.shotter";
+/// Widget names that tell the panel (main window) and documents (editor and
+/// trimmer windows) apart among the application's windows.
+const PANEL: &str = "shotter-panel";
+const DOCUMENT: &str = "shotter-document";
 
 fn main() -> glib::ExitCode {
     let app = adw::Application::builder()
@@ -49,6 +53,32 @@ fn setup_icons() {
     gtk::Window::set_default_icon_name(APP_ID);
 }
 
+/// One window at a time: the panel steps aside while an editor or trimmer is
+/// open, and comes back when the last of them closes.
+pub(crate) fn add_document(app: &adw::Application, window: &impl IsA<gtk::Window>) {
+    window.as_ref().set_widget_name(DOCUMENT);
+    if let Some(panel) = panel(app) {
+        panel.set_visible(false);
+    }
+}
+
+/// The other half of `add_document`, connected once for the panel.
+fn return_after_documents(app: &adw::Application) {
+    app.connect_window_removed(|app, closed| {
+        let others = app.windows().iter().any(|w| w != closed && w.widget_name() == DOCUMENT);
+        if closed.widget_name() == DOCUMENT
+            && !others
+            && let Some(panel) = panel(app)
+        {
+            panel.present();
+        }
+    });
+}
+
+fn panel(app: &adw::Application) -> Option<gtk::Window> {
+    app.windows().into_iter().find(|w| w.widget_name() == PANEL)
+}
+
 /// Development aid for the test hooks: draw a window as GTK renders it into
 /// a PNG in the temp folder, without the screenshot portal.
 pub(crate) fn render_window_png(window: &gtk::Window, name: &str) -> Option<std::path::PathBuf> {
@@ -75,7 +105,7 @@ struct Ui {
 }
 
 fn build_window(app: &adw::Application) {
-    if let Some(win) = app.active_window() {
+    if let Some(win) = panel(app) {
         win.present();
         return;
     }
@@ -259,6 +289,8 @@ fn build_window(app: &adw::Application) {
         app.add_action(action);
     }
 
+    window.set_widget_name(PANEL);
+    return_after_documents(app);
     window.present();
 }
 
@@ -273,7 +305,10 @@ async fn run_capture(mode: capture::Mode, app: &adw::Application, ui: &Ui) {
         capture::Mode::Area => capture_area(app, window).await,
         _ => capture::take(mode, None::<&gtk::Window>).await,
     };
-    window.present();
+    // A capture goes straight into the editor, which takes the panel's place.
+    if !matches!(result, Ok(_)) {
+        window.present();
+    }
 
     let result = match result {
         Ok(shot) => Ok(shot),
@@ -379,7 +414,10 @@ async fn stop_recording(ui: &Ui) {
     ui.record_btn.remove_css_class("destructive-action");
     ui.record_btn.set_sensitive(true);
     ui.record_time.set_visible(false);
-    ui.window.present();
+    // A recording goes straight into the trimmer, which takes the panel's place.
+    if result.is_err() {
+        ui.window.present();
+    }
 
     match result {
         Ok(path) => {

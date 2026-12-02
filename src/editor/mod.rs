@@ -315,6 +315,7 @@ pub fn open(app: &adw::Application, path: PathBuf, texture: &gdk::Texture) {
         ed.test_hook(&spec);
     }
 
+    crate::add_document(app, &window);
     window.present();
     canvas.grab_focus();
 }

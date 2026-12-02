@@ -206,6 +206,7 @@ pub fn open(app: &adw::Application, path: PathBuf) {
     trim.connect_close();
     trim.refresh();
 
+    crate::add_document(app, &window);
     window.present();
 }
 
