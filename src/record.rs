@@ -56,6 +56,75 @@ fn portal_err(e: ashpd::Error) -> Failure {
     }
 }
 
+/// Which sound to record alongside the video.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Audio {
+    #[default]
+    None,
+    /// Whatever plays on the default output (its monitor).
+    System,
+    /// The default input device.
+    Microphone,
+    /// Both, mixed into one track.
+    Both,
+}
+
+impl Audio {
+    pub const ALL: [Audio; 4] = [Audio::None, Audio::System, Audio::Microphone, Audio::Both];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Audio::None => "No audio",
+            Audio::System => "System audio",
+            Audio::Microphone => "Microphone",
+            Audio::Both => "System + microphone",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Audio::None => "none",
+            Audio::System => "system",
+            Audio::Microphone => "microphone",
+            Audio::Both => "both",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Audio {
+        Audio::ALL.into_iter().find(|a| a.key() == key).unwrap_or_default()
+    }
+
+    /// gst-launch fragment feeding the mixer and encoding to AAC into
+    /// `mux`, or nothing for `None`.
+    fn pipeline(self) -> String {
+        const CAPS: &str = "audio/x-raw,rate=48000,channels=2";
+        // PipeWire's pulse server understands the special device names.
+        let source = |device: &str| {
+            format!(
+                "pulsesrc device={device} provide-clock=false do-timestamp=true \
+                 ! audioconvert ! audioresample ! {CAPS} ! queue ! amix. "
+            )
+        };
+        let sources = match self {
+            Audio::None => return String::new(),
+            Audio::System => source("@DEFAULT_MONITOR@"),
+            Audio::Microphone => source("@DEFAULT_SOURCE@"),
+            Audio::Both => source("@DEFAULT_MONITOR@") + &source("@DEFAULT_SOURCE@"),
+        };
+        // A silent live input keeps the mixer producing audio even while
+        // the real sources deliver nothing (an idle output's monitor), so
+        // the muxer never sits waiting for audio and holds the video back.
+        format!(
+            "audiotestsrc is-live=true wave=silence ! {CAPS} ! queue ! amix. {sources}\
+             audiomixer name=amix ! audioconvert ! avenc_aac bitrate=160000 ! {QUEUE} ! mux. "
+        )
+    }
+}
+
+/// Generous queue in front of the muxer, so short stalls in one stream
+/// never block the other.
+const QUEUE: &str = "queue max-size-time=3000000000 max-size-bytes=0 max-size-buffers=0";
+
 /// Pixels trimmed from each side of the stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 struct Crop {
@@ -68,7 +137,7 @@ struct Crop {
 /// Ask GNOME what to record, then start encoding it. With `area` (global
 /// logical coordinates) only monitors are offered and the video is cropped
 /// to that area; GNOME's choice is remembered so the dialog shows only once.
-pub async fn start(area: Option<LogicalRect>) -> Result<Recording, Failure> {
+pub async fn start(area: Option<LogicalRect>, audio: Audio) -> Result<Recording, Failure> {
     let proxy = Screencast::new().await.map_err(portal_err)?;
     let session = proxy.create_session(Default::default()).await.map_err(portal_err)?;
 
@@ -130,9 +199,9 @@ pub async fn start(area: Option<LogicalRect>) -> Result<Recording, Failure> {
     let mkv = dir.join(format!("recording {stamp}.mkv"));
     let log = dir.join(format!("recording {stamp}.log"));
 
-    match spawn_encoder(fd, node, crop, &mkv, &log) {
+    match spawn_encoder(fd, node, crop, audio, &mkv, &log) {
         Ok(proc) => {
-            eprintln!("shotter: recording node {node} size {size:?} crop {crop:?} to {}", mkv.display());
+            eprintln!("shotter: recording node {node} size {size:?} crop {crop:?} audio {audio:?} to {}", mkv.display());
             Ok(Recording {
                 _proxy: proxy,
                 session,
@@ -211,30 +280,38 @@ fn save_token(token: &str) {
     let _ = std::fs::write(path, token);
 }
 
-fn spawn_encoder(
-    fd: OwnedFd,
-    node: u32,
-    crop: Option<Crop>,
-    mkv: &std::path::Path,
-    log: &std::path::Path,
-) -> Result<gio::Subprocess, glib::Error> {
+/// The gst-launch description for one recording.
+fn pipeline_text(node: u32, crop: Option<Crop>, audio: Audio, mkv: &std::path::Path) -> String {
     let crop = match crop {
         Some(Crop { left, top, right, bottom }) => {
             format!("videocrop left={left} top={top} right={right} bottom={bottom} ! ")
         }
         None => String::new(),
     };
-    let pipeline = format!(
+    format!(
         // keepalive-time resends the last frame while the screen is still,
         // so videorate can produce a constant frame rate.
         "pipewiresrc fd=3 path={node} do-timestamp=true keepalive-time=1000 always-copy=true \
          ! videorate ! video/x-raw,framerate={FPS}/1 \
          ! videoconvert ! {crop}video/x-raw,format=I420 \
          ! x264enc speed-preset=veryfast tune=zerolatency pass=qual quantizer={QUALITY} key-int-max={} threads=0 \
-         ! matroskamux streamable=true ! filesink buffer-mode=unbuffered location=\"{}\"",
+         ! {QUEUE} ! mux. \
+         {}matroskamux name=mux streamable=true ! filesink buffer-mode=unbuffered location=\"{}\"",
         FPS * 2,
+        audio.pipeline(),
         mkv.display()
-    );
+    )
+}
+
+fn spawn_encoder(
+    fd: OwnedFd,
+    node: u32,
+    crop: Option<Crop>,
+    audio: Audio,
+    mkv: &std::path::Path,
+    log: &std::path::Path,
+) -> Result<gio::Subprocess, glib::Error> {
+    let pipeline = pipeline_text(node, crop, audio, mkv);
     // -e turns SIGINT into an end-of-stream, so the file is closed properly.
     let mut argv: Vec<String> = vec!["gst-launch-1.0".into(), "-e".into()];
     argv.extend(shell_words(&pipeline));
@@ -379,7 +456,7 @@ fn unique(path: PathBuf) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::{Crop, LogicalRect, crop_for, shell_words};
+    use super::{Audio, Crop, LogicalRect, crop_for, shell_words};
 
     #[test]
     fn crop_scales_to_device_pixels_and_stays_even() {
@@ -397,6 +474,25 @@ mod tests {
         assert_eq!(c, Crop { left: 580, top: 10, right: 0, bottom: 480 - 10 - 100 });
         let off = LogicalRect { x: 10.0, y: 10.0, w: 50.0, h: 50.0 };
         assert!(crop_for(off, (1920.0, 0.0), (640.0, 480.0), 1.0).is_none());
+    }
+
+    /// Print the description for a manual gst-launch check:
+    /// `cargo test print_pipeline -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn print_pipeline() {
+        let crop = Some(Crop { left: 2, top: 2, right: 0, bottom: 0 });
+        println!("{}", super::pipeline_text(0, crop, Audio::Both, std::path::Path::new("/tmp/x y.mkv")));
+    }
+
+    #[test]
+    fn audio_keys_round_trip() {
+        for a in Audio::ALL {
+            assert_eq!(Audio::from_key(a.key()), a);
+        }
+        assert_eq!(Audio::from_key("bogus"), Audio::None);
+        assert!(Audio::None.pipeline().is_empty());
+        assert_eq!(Audio::Both.pipeline().matches("pulsesrc").count(), 2);
     }
 
     #[test]

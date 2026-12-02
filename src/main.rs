@@ -3,6 +3,7 @@ mod capture;
 mod clipboard;
 mod editor;
 mod record;
+mod settings;
 
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
@@ -26,6 +27,7 @@ struct Ui {
     status: adw::StatusPage,
     record_btn: gtk::Button,
     record_time: gtk::Label,
+    audio: gtk::DropDown,
     recording: Rc<RefCell<Option<Rc<record::Recording>>>>,
 }
 
@@ -97,8 +99,20 @@ fn build_window(app: &adw::Application) {
         .action_name("app.record-area")
         .css_classes(["pill"])
         .build();
+    let labels: Vec<&str> = record::Audio::ALL.iter().map(|a| a.label()).collect();
+    let audio = gtk::DropDown::from_strings(&labels);
+    audio.set_tooltip_text(Some("Sound to record with the video"));
+    audio.set_valign(gtk::Align::Center);
+    let saved = record::Audio::from_key(&settings::get("audio").unwrap_or_default());
+    audio.set_selected(record::Audio::ALL.iter().position(|a| *a == saved).unwrap_or(0) as u32);
+    audio.connect_selected_notify(|d| {
+        if let Some(a) = record::Audio::ALL.get(d.selected() as usize) {
+            settings::set("audio", a.key());
+        }
+    });
     record_row.append(&record_btn);
     record_row.append(&record_area_btn);
+    record_row.append(&audio);
     record_row.append(&record_time);
 
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -127,6 +141,7 @@ fn build_window(app: &adw::Application) {
         status,
         record_btn,
         record_time,
+        audio,
         recording: Rc::new(RefCell::new(None)),
     };
     let record = gio::SimpleAction::new("record", None);
@@ -246,7 +261,8 @@ async fn capture_area(app: &adw::Application, window: &adw::ApplicationWindow) -
 }
 
 async fn start_recording(ui: &Ui, area: Option<area::LogicalRect>) {
-    let rec = match record::start(area).await {
+    let audio = record::Audio::ALL.get(ui.audio.selected() as usize).copied().unwrap_or_default();
+    let rec = match record::start(area, audio).await {
         Ok(rec) => Rc::new(rec),
         Err(capture::Failure::Cancelled) => {
             eprintln!("shotter: recording cancelled");
