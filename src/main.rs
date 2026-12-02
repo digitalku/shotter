@@ -120,7 +120,7 @@ fn build_window(app: &adw::Application) {
     let status = adw::StatusPage::builder()
         .icon_name(APP_ID)
         .title("Shotter")
-        .description("Screenshots and screen recordings for GNOME")
+        .description("Screenshots and screen recordings for GNOME\nby Digitalku")
         .vexpand(true)
         .build();
 
