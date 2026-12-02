@@ -4,6 +4,7 @@ mod clipboard;
 mod editor;
 mod record;
 mod settings;
+mod trim;
 
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
@@ -13,8 +14,17 @@ use gtk::{gio, glib};
 const APP_ID: &str = "io.github.digitalku.Shotter";
 
 fn main() -> glib::ExitCode {
-    let app = adw::Application::builder().application_id(APP_ID).build();
+    let app = adw::Application::builder()
+        .application_id(APP_ID)
+        .flags(gio::ApplicationFlags::HANDLES_OPEN)
+        .build();
     app.connect_activate(build_window);
+    // `shotter video.mp4` (or Open With) goes straight to the trimmer.
+    app.connect_open(|app, files, _| {
+        for path in files.iter().filter_map(|f| f.path()) {
+            trim::open(app, path);
+        }
+    });
     app.connect_shutdown(|_| eprintln!("shotter: shutting down"));
     app.run()
 }
@@ -122,8 +132,16 @@ fn build_window(app: &adw::Application) {
     content.append(&record_row);
     toasts.set_child(Some(&content));
 
+    let header = adw::HeaderBar::new();
+    header.pack_start(
+        &gtk::Button::builder()
+            .label("Trim Video…")
+            .tooltip_text("Cut the start or end off a video")
+            .action_name("app.trim")
+            .build(),
+    );
     let view = adw::ToolbarView::new();
-    view.add_top_bar(&adw::HeaderBar::new());
+    view.add_top_bar(&header);
     view.set_content(Some(&toasts));
 
     let window = adw::ApplicationWindow::builder()
@@ -176,6 +194,18 @@ fn build_window(app: &adw::Application) {
         });
     });
     app.add_action(&record_area);
+
+    let trim_action = gio::SimpleAction::new("trim", None);
+    let (window_c, app_c) = (window.clone(), app.clone());
+    trim_action.connect_activate(move |_, _| {
+        let (window, app) = (window_c.clone(), app_c.clone());
+        glib::spawn_future_local(async move {
+            if let Some(path) = pick_video(&window).await {
+                trim::open(&app, path);
+            }
+        });
+    });
+    app.add_action(&trim_action);
     let modes = [
         ("capture-area", capture::Mode::Area),
         ("capture-full", capture::Mode::Fullscreen),
@@ -324,15 +354,21 @@ async fn stop_recording(ui: &Ui) {
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let toast = adw::Toast::builder()
                 .title(format!("Saved {name}"))
-                .button_label("Play")
+                .button_label("Open Folder")
                 .use_markup(false)
                 .timeout(8)
                 .build();
-            let uri = gio::File::for_path(&path).uri();
+            let dir = path.parent().map(|p| gio::File::for_path(p).uri());
             toast.connect_button_clicked(move |_| {
-                let _ = gio::AppInfo::launch_default_for_uri(&uri, None::<&gio::AppLaunchContext>);
+                if let Some(uri) = &dir {
+                    let _ = gio::AppInfo::launch_default_for_uri(uri, None::<&gio::AppLaunchContext>);
+                }
             });
             ui.toasts.add_toast(toast);
+            // Straight into the trimmer, as screenshots go into the editor.
+            if let Some(app) = ui.window.application().and_downcast::<adw::Application>() {
+                trim::open(&app, path);
+            }
         }
         Err(msg) => {
             eprintln!("shotter: {msg}");
@@ -366,4 +402,24 @@ async fn record_area_flow(app: &adw::Application, ui: &Ui) {
         }
         area::Outcome::Cancelled => window.present(),
     }
+}
+
+/// Ask for a video to trim, starting in the recordings folder.
+async fn pick_video(window: &adw::ApplicationWindow) -> Option<std::path::PathBuf> {
+    let filter = gtk::FileFilter::new();
+    filter.set_name(Some("Videos"));
+    filter.add_mime_type("video/*");
+    let filters = gio::ListStore::new::<gtk::FileFilter>();
+    filters.append(&filter);
+    let videos = glib::user_special_dir(glib::UserDirectory::Videos).unwrap_or_else(glib::home_dir);
+    let screencasts = videos.join("Screencasts");
+    let folder = if screencasts.is_dir() { screencasts } else { videos };
+    let dialog = gtk::FileDialog::builder()
+        .title("Trim Video")
+        .modal(true)
+        .filters(&filters)
+        .default_filter(&filter)
+        .initial_folder(&gio::File::for_path(folder))
+        .build();
+    dialog.open_future(Some(window)).await.ok()?.path()
 }

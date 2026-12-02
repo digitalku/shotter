@@ -445,7 +445,7 @@ impl Recording {
     }
 }
 
-fn unique(path: PathBuf) -> PathBuf {
+pub(crate) fn unique(path: PathBuf) -> PathBuf {
     if !path.exists() {
         return path;
     }
