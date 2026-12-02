@@ -414,8 +414,7 @@ impl Recording {
             eprintln!("shotter: encoder log:\n{}", tail.into_iter().rev().collect::<Vec<_>>().join("\n"));
             return Err("Recording failed: no video was written".into());
         }
-        let videos = glib::user_special_dir(glib::UserDirectory::Videos).unwrap_or_else(glib::home_dir);
-        let dir = videos.join("Screencasts");
+        let dir = screencasts_dir();
         std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
         let mp4 = unique(dir.join(format!("Shotter {}.mp4", self.stamp)));
 
@@ -452,6 +451,11 @@ impl Recording {
             Ok(mkv)
         }
     }
+}
+
+/// `~/Videos/Screencasts`, where recordings are saved.
+pub(crate) fn screencasts_dir() -> PathBuf {
+    glib::user_special_dir(glib::UserDirectory::Videos).unwrap_or_else(glib::home_dir).join("Screencasts")
 }
 
 pub(crate) fn unique(path: PathBuf) -> PathBuf {

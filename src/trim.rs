@@ -772,10 +772,26 @@ fn weak(t: &Rc<Trim>) -> Weak<Trim> {
     Rc::downgrade(t)
 }
 
-/// `<name> (trimmed).mp4` next to the source.
+/// `<name> (trimmed).mp4` next to the source, or in the screencasts folder
+/// for a video the document portal handed over: its folder there holds that
+/// one file, and a new one written beside it would never reach the real
+/// folder.
 fn default_output(source: &Path) -> PathBuf {
     let stem = source.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Video".into());
-    source.with_file_name(format!("{stem} (trimmed).mp4"))
+    let name = format!("{stem} (trimmed).mp4");
+    if from_document_portal(source) {
+        record::screencasts_dir().join(name)
+    } else {
+        source.with_file_name(name)
+    }
+}
+
+/// Inside a Flatpak the portal's files are under /run/user/<uid>/doc or
+/// /run/flatpak/doc.
+fn from_document_portal(path: &Path) -> bool {
+    let parts: Vec<_> = path.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+    matches!(parts.iter().map(String::as_str).collect::<Vec<_>>().as_slice(),
+        ["/", "run", "user", _, "doc", ..] | ["/", "run", "flatpak", "doc", ..])
 }
 
 fn ffmpeg_args(source: &Path, out: &Path, start: i64, end: i64) -> Vec<OsString> {
@@ -845,6 +861,17 @@ fn install_css() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn portal_videos_are_trimmed_into_the_screencasts_folder() {
+        assert!(from_document_portal(Path::new("/run/user/1000/doc/5a1b/clip.mp4")));
+        assert!(from_document_portal(Path::new("/run/flatpak/doc/5a1b/clip.mp4")));
+        assert!(!from_document_portal(Path::new("/home/me/Videos/clip.mp4")));
+        assert!(!from_document_portal(Path::new("/run/user/1000/clip.mp4")));
+        assert_eq!(default_output(Path::new("/home/me/Videos/clip.mp4")), Path::new("/home/me/Videos/clip (trimmed).mp4"));
+        let portal = default_output(Path::new("/run/user/1000/doc/5a1b/clip.mp4"));
+        assert_eq!(portal, record::screencasts_dir().join("clip (trimmed).mp4"));
+    }
 
     #[test]
     fn times_round_to_tenths() {
