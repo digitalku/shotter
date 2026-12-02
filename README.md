@@ -1,148 +1,112 @@
 <p align="center">
-  <img src="docs/icon.png" width="88" alt="DyskShot">
+  <img src="data/icons/hicolor/scalable/apps/com.digitalku.shotter.svg" width="96" alt="Shotter">
 </p>
 
-<h1 align="center">DyskShot</h1>
+<h1 align="center">Shotter</h1>
 
-<p align="center">A menu bar app for screenshots and screen recordings on macOS: capture, annotate, record, edit, compress, and share.</p>
+<p align="center">Screenshots and screen recordings for GNOME on Wayland: capture, annotate, record, and trim.</p>
 
-<p align="center">
-  <a href="https://dysklab.fanny.dev/en/products/dyskshot/"><img src="https://img.shields.io/badge/part%20of-DyskLab-A855F7" alt="Part of DyskLab"></a>
-  <a href="https://buymeacoffee.com/fannydevz"><img src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00?logo=buymeacoffee&logoColor=000" alt="Buy Me a Coffee"></a>
-</p>
+Take a screenshot and it is copied, saved, and opened in an editor where you can crop it, draw arrows and boxes, add
+text, or pixelate what should stay private. Record the screen, a window, or just an area, with system audio, the
+microphone, or both, then cut the start and end off in the trimmer.
 
-![Annotate editor](docs/screenshots/editor.png)
+Shotter is a Linux rewrite of [DyskShot](https://github.com/DyskLab/dyskshot), a macOS app by Fanny (DyskLab). It
+is written in Rust with GTK 4 and libadwaita, and captures through the desktop's own portals, so it works under
+Wayland without extra permissions.
 
-Press a shortcut, select an area, window, or screen, and the capture lands in a floating Quick Access thumbnail. From
-there you can copy it, save it, annotate it, pin it, read its text, or upload it to Google Drive. Recordings work the
-same way and can be trimmed, resized, compressed, or turned into GIFs.
-
-- **Native and small.** Swift and AppKit on ScreenCaptureKit, with no Electron and no third-party dependencies. It builds
-  with the Command Line Tools alone, so Xcode isn't required.
-- **Private by default.** Everything stays on your Mac. Cloud upload is opt-in, uses your own Google OAuth client, and
-  can only see files DyskShot creates.
-- **Smaller files, same picture.** Compression re-encodes to HEVC at a visually lossless quality and passes the audio
-  through untouched.
-
-## Get it
-
-Download the DMG from [Releases](https://github.com/DyskLab/dyskshot/releases/latest) (macOS 15 or later, Apple Silicon),
-open it, and drag DyskShot to Applications. The app isn't notarized yet, so allow the first launch in **System Settings >
-Privacy & Security > Open Anyway**.
-
-### Build from source
-
-**Requires:** macOS 15 or later and the Xcode Command Line Tools (`xcode-select --install`).
-
-```bash
-git clone git@github.com:DyskLab/dyskshot.git
-cd dyskshot
-./scripts/setup-signing.sh   # once: local signing identity so permissions survive rebuilds
-./scripts/build-app.sh
-open build/DyskShot.app
-```
-
-To install it, copy `build/DyskShot.app` to `/Applications`. After `git pull`, run `./scripts/build-app.sh` again.
-
-> **macOS permissions:** the first capture asks for **Screen & System Audio Recording** (System Settings > Privacy &
-> Security). Relaunch DyskShot after you allow it. System audio uses the same permission. The microphone, camera, and
-> keystroke overlay (Accessibility) ask the first time you turn them on. If macOS keeps asking even though DyskShot is
-> enabled, remove it from the list with **−** and enable it again.
->
-> Without `setup-signing.sh` the app is signed ad hoc, and macOS forgets its permissions after every rebuild. To remove
-> the identity, run `security delete-identity -c "DyskShot Local Signing"`.
+> **Early days.** Version 0.1, developed on Ubuntu 26.04 with GNOME 50. Other Wayland desktops with
+> xdg-desktop-portal should work, but haven't been tried.
 
 ## Features
 
-- **Capture:** area, previous area, window (with wallpaper, padding, and shadow, or transparent), fullscreen, and
-  self-timer. You can freeze the screen while selecting, with a crosshair and magnifier.
-- **Quick Access overlay:** copy, save, annotate, pin, OCR, upload, and drag out to any app. It can close by itself.
-- **Annotate:** crop, background presets, rectangle, filled rectangle, ellipse, line, arrow (four styles), text,
-  pixelate, spotlight, counter, pencil, and highlighter, with undo and redo, zoom, and "Drag Me".
-- **Text recognition (OCR):** copies the text from any area, with or without line breaks, in the languages Vision
-  supports.
-- **Pin to screen:** floating, always-on-top screenshots. Scroll to resize them.
-- **Screen recording:** a resizable area with a W × H HUD, microphone and system audio, a camera bubble, click
-  highlights, keystrokes, a countdown, and a dimmed background. It records to MP4 (H.264 or HEVC) or GIF.
-- **Video editor:** trim with a filmstrip, then set quality, dimensions, and format, and choose an audio option (keep,
-  mono, mute, or 0–200% volume).
-- **Compress video:** HEVC at constant quality, with the same resolution, frame timing, and colour. The original is kept
-  if the result wouldn't be smaller.
-- **GIF:** frame rate 5–30, quality, merging of identical frames, and a maximum width.
-- **Cloud:** uploads to a Google Drive folder and copies a shareable link.
-- **History:** reopen recent screenshots, and choose how long to keep them.
-- **Hide desktop icons:** covers desktop clutter while you capture, or until you toggle it back.
+- **Screenshots:** GNOME's own screenshot tool (area, window, or screen), the full screen in one click, or Quick Area,
+  which freezes the screen and lets you drag a rectangle. Each capture is copied to the clipboard and saved to
+  `~/Pictures/Screenshots`.
+- **Editor:** crop, arrow, rectangle, text, pen, highlighter, and pixelate, in seven colours and three sizes. Select and
+  move what you drew, undo and redo, and view at 100% for a pixel-exact look. Save over the capture, save as a new
+  file, or copy.
+- **Screen recording:** a monitor or window through GNOME's sharing dialog, or a selected area of the screen. Audio
+  can be off, system audio, the microphone, or both mixed together. Recordings are H.264 and AAC in MP4, saved to
+  `~/Videos/Screencasts`.
+- **Trimmer:** opens when a recording stops. Drag two handles to choose the part to keep, preview it, and save it as a
+  new file. The cut is exact to the frame.
 
-<p align="center">
-  <img src="docs/screenshots/record-hud.png" width="232" alt="Recording HUD">
-  &nbsp;&nbsp;
-  <img src="docs/screenshots/record-controls.png" width="146" alt="Recording controls">
-</p>
+## Get it
 
-## Shortcuts
+A Flatpak from the Digitalku remote is planned. Until then, build it from source.
 
-Every action can have a global shortcut in **Settings > Shortcuts**. These are the defaults:
+### Build from source
 
-| Action | Key |
-|---|---|
-| Capture area | ⌃⇧4 |
-| Capture window | ⌃⇧5 |
-| Capture fullscreen | ⌃⇧3 |
-| Capture text (OCR) | ⌃⇧2 |
-| Record screen / stop | ⌃⇧6 |
+On Ubuntu 26.04:
 
-While selecting, drag to pick an area. **Space** switches to window mode, **Shift** keeps it square, and **Esc** or a
-right-click cancels. When you click a window, hold **Shift** to swap wallpaper and transparent, or **Option** to drop the
-shadow. In the recording HUD, **↩** records video and **⌥↩** records a GIF.
+```bash
+sudo apt install cargo rustc libgtk-4-dev libadwaita-1-dev \
+  gstreamer1.0-tools gstreamer1.0-pipewire gstreamer1.0-plugins-good \
+  gstreamer1.0-plugins-ugly gstreamer1.0-libav ffmpeg wl-clipboard
+git clone git@github.com:digitalku/shotter.git
+cd shotter
+cargo run
+```
 
-![Shortcut settings](docs/screenshots/settings-shortcuts.png)
+The GStreamer packages, `ffmpeg`, and `wl-clipboard` are needed at run time: recording runs a GStreamer pipeline,
+`ffmpeg` writes the MP4 and the trimmed copy, and `wl-copy` puts screenshots on the clipboard.
 
-## Google Drive
+To add Shotter to Activities for your user, with its icon and a desktop entry, run `scripts/install-local.sh`.
+`scripts/install-local.sh uninstall` removes it again.
 
-![Cloud settings](docs/screenshots/settings-cloud.png)
+## Keys
 
-1. In [Google Cloud Console](https://console.cloud.google.com/apis/credentials), create a project, enable the **Google
-   Drive API**, set up the **OAuth consent screen** (External, with yourself as a test user), and create an **OAuth
-   client ID** of type **Desktop app**.
-2. Paste the client ID and secret into **Settings > Cloud** and click **Sign in with Google…**.
+**Quick Area:** drag to select, hold **Shift** for a square, click or press **Enter** for the whole screen, and press
+**Esc** or right-click to cancel.
 
-Sign-in uses a loopback redirect with PKCE, and the refresh token is kept in the Keychain. DyskShot requests the
-`drive.file` scope only, so it can't see any of your other files.
+**Editor:**
 
-To upload, use the cloud button in Quick Access, **⌘U** in the editor, the **Capture Area & Upload to Cloud** shortcut,
-or **After capture > Upload to Cloud**.
+| Tool | Key | | Action | Key |
+|---|---|---|---|---|
+| Select | V | | Undo | Ctrl+Z |
+| Crop | C | | Redo | Ctrl+Shift+Z |
+| Arrow | A | | Copy | Ctrl+C |
+| Rectangle | R | | Save | Ctrl+S |
+| Text | T | | Save As | Ctrl+Shift+S |
+| Pen | P | | View at 100% | Ctrl+1 |
+| Highlighter | H | | | |
+| Pixelate | B | | | |
 
-## Automation
+**Delete** removes the selected drawing, and **Esc** cancels what you are drawing.
 
-Turn on **Settings > Advanced > API**, then run, for example, `open dyskshot://capture-area`. The commands are
-`capture-area`, `capture-previous`, `capture-window`, `capture-fullscreen`, `self-timer`, `capture-text`,
-`record-screen`, `record-gif`, `history`, `toggle-desktop-icons`, and `settings`. The `settings` command works even
-when the API is off.
+**Trimmer:** **Space** plays the kept part, **I** and **O** set its start and end at the playhead, **←** and **→** step
+one second (with **Shift**, a tenth), and **Home** and **End** jump to the start and end. **Ctrl+S** saves.
+
+## Known limits
+
+- **No border around a recorded area.** GNOME gives apps no way to draw on top of other windows, so the area isn't
+  outlined while it records. GNOME's top-bar indicator shows that recording is on, and stops it.
+- **Area recording asks for a monitor once.** The portal records whole monitors, and Shotter crops the selected area
+  out of one. GNOME's sharing dialog appears the first time, and the choice is remembered after that.
+- **No global shortcuts yet.**
 
 ## Development
 
 ```
-Sources/DyskShot/
-  AppDelegate.swift        menu bar, URL scheme, main menu
-  CaptureController.swift  capture flow, after-capture actions, permissions, desktop cover
-  SelectionOverlay.swift   area/window/screen picker
-  Capture.swift            ScreenCaptureKit capture, image ops, wallpaper, output
-  QuickAccess.swift        floating thumbnails
-  Editor.swift             annotate window      Annotation.swift  document, tools, renderer
-  Recorder.swift           SCStream → AVAssetWriter, GIF encoder, recording controller
-  RecordSetup.swift        area adjust, HUD, camera bubble
-  VideoEditor.swift        export engine, compression, video editor window
-  Cloud.swift              Google Drive OAuth + upload, Keychain
-  PreferencesWindow.swift  settings panes       Prefs.swift  defaults
-  HotKeyManager.swift      global shortcuts     OCR.swift, PinPanel.swift, History.swift, Toast.swift
-  SelfTest.swift           in-app end-to-end test
+src/
+  main.rs       main window, actions, capture and recording flow
+  capture.rs    portal screenshots, cropping, saving
+  area.rs       frozen-screen area selection
+  clipboard.rs  copying images (wl-copy, with GTK as a fallback)
+  editor/       annotation editor: document and history, rendering, window
+  record.rs     screencast portal, GStreamer pipeline, audio, MP4 output
+  trim.rs       trimmer window and ffmpeg export
+  settings.rs   preferences in ~/.config/shotter/settings.ini
+data/           icons and the desktop entry
+Sources/        the original macOS app (Swift), kept for reference
 ```
 
-- **Self-test:** `open -n --env DYSKSHOT_SELFTEST=/tmp/dyskshot-selftest/report.txt build/DyskShot.app` runs 46
-  checks inside the real app, covering capture, encoding, annotation, OCR, overlays, settings, hotkeys, recording with
-  system audio, GIF, the video editor, compression, the Keychain, and the OAuth loopback. Artifacts are written next to
-  the report.
-- **UI renders:** `open -n --env DYSKSHOT_RENDER_PREFS=/tmp/shots build/DyskShot.app` writes every settings pane, the
-  editor, and the HUD as PNGs.
-- **Icon:** `docs/icon.svg` follows the DyskLab icon style. Run `swift scripts/make-icon.swift` to regenerate
-  `docs/icon.png` and `Resources/AppIcon.icns`.
+- **Tests:** `cargo test`.
+- **Test hooks:** `SHOTTER_TEST_AREA="x,y,w,h"` completes an area selection by itself, `SHOTTER_TEST_EDITOR=snapshot,save`
+  draws sample annotations, and `SHOTTER_TEST_TRIM="start,end,snapshot,save"` sets a trim range. Each one prints what
+  it did to the terminal.
+- **App ID:** `com.digitalku.shotter`.
+
+## License
+
+MIT, as the original. See [LICENSE](LICENSE).
