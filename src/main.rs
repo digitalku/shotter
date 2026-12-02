@@ -20,10 +20,18 @@ fn main() -> glib::ExitCode {
         .build();
     app.connect_startup(|_| setup_icons());
     app.connect_activate(build_window);
-    // `shotter video.mp4` (or Open With) goes straight to the trimmer.
+    // `shotter video.mp4` opens the trimmer, `shotter image.png` the editor.
     app.connect_open(|app, files, _| {
         for path in files.iter().filter_map(|f| f.path()) {
-            trim::open(app, path);
+            let (mime, _) = gio::content_type_guess(Some(&path), None);
+            if mime.starts_with("image/") {
+                match capture::load(&path) {
+                    Ok(texture) => editor::open(app, path, &texture),
+                    Err(e) => eprintln!("shotter: {e}"),
+                }
+            } else {
+                trim::open(app, path);
+            }
         }
     });
     app.connect_shutdown(|_| eprintln!("shotter: shutting down"));
@@ -38,6 +46,19 @@ fn setup_icons() {
         gtk::IconTheme::for_display(&display).add_search_path(dev);
     }
     gtk::Window::set_default_icon_name(APP_ID);
+}
+
+/// Development aid for the test hooks: draw a window as GTK renders it into
+/// a PNG in the temp folder, without the screenshot portal.
+pub(crate) fn render_window_png(window: &gtk::Window, name: &str) -> Option<std::path::PathBuf> {
+    let paintable = gtk::WidgetPaintable::new(Some(window));
+    let snapshot = gtk::Snapshot::new();
+    paintable.snapshot(&snapshot, window.width() as f64, window.height() as f64);
+    let node = snapshot.to_node()?;
+    let texture = window.renderer()?.render_texture(&node, None);
+    let path = glib::tmp_dir().join(name);
+    texture.save_to_png(&path).ok()?;
+    Some(path)
 }
 
 #[derive(Clone)]

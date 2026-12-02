@@ -51,6 +51,8 @@ cargo run
 The GStreamer packages, `ffmpeg`, and `wl-clipboard` are needed at run time: recording runs a GStreamer pipeline,
 `ffmpeg` writes the MP4 and the trimmed copy, and `wl-copy` puts screenshots on the clipboard.
 
+`shotter picture.png` opens a picture in the editor, and `shotter video.mp4` opens a video in the trimmer.
+
 To add Shotter to Activities for your user, with its icon and a desktop entry, run `scripts/install-local.sh`.
 `scripts/install-local.sh uninstall` removes it again.
 
@@ -103,7 +105,7 @@ Sources/        the original macOS app (Swift), kept for reference
 
 - **Tests:** `cargo test`.
 - **Test hooks:** `SHOTTER_TEST_AREA="x,y,w,h"` completes an area selection by itself, `SHOTTER_TEST_EDITOR=snapshot,save`
-  draws sample annotations, and `SHOTTER_TEST_TRIM="start,end,snapshot,save"` sets a trim range. Each one prints what
+  draws sample annotations and renders the editor to a PNG, and `SHOTTER_TEST_TRIM="start,end,snapshot,save"` sets a trim range. Each one prints what
   it did to the terminal.
 - **App ID:** `com.digitalku.shotter`.
 

@@ -716,7 +716,7 @@ impl Trim {
             glib::timeout_add_local_once(Duration::from_millis(700), move || {
                 let Some(t) = w.upgrade() else { return };
                 if snapshot {
-                    match t.render_png() {
+                    match crate::render_window_png(t.window.upcast_ref(), "shotter-trim-test.png") {
                         Some(p) => eprintln!("shotter: trim snapshot {}", p.display()),
                         None => eprintln!("shotter: trim snapshot failed"),
                     }
@@ -728,17 +728,6 @@ impl Trim {
         });
     }
 
-    fn render_png(&self) -> Option<PathBuf> {
-        let window = &self.window;
-        let paintable = gtk::WidgetPaintable::new(Some(window));
-        let snapshot = gtk::Snapshot::new();
-        paintable.snapshot(&snapshot, window.width() as f64, window.height() as f64);
-        let node = snapshot.to_node()?;
-        let texture = window.renderer()?.render_texture(&node, None);
-        let path = glib::tmp_dir().join("shotter-trim-test.png");
-        texture.save_to_png(&path).ok()?;
-        Some(path)
-    }
 }
 
 fn weak(t: &Rc<Trim>) -> Weak<Trim> {

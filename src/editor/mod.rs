@@ -44,6 +44,21 @@ impl Tool {
         }
     }
 
+    /// Symbolic icon from `data/icons/hicolor/scalable/actions`.
+    fn icon(self) -> String {
+        let name = match self {
+            Tool::Select => "select",
+            Tool::Crop => "crop",
+            Tool::Arrow => "arrow",
+            Tool::Rect => "rect",
+            Tool::Text => "text",
+            Tool::Pen => "pen",
+            Tool::Highlighter => "highlighter",
+            Tool::Pixelate => "pixelate",
+        };
+        format!("com.digitalku.shotter.tool-{name}-symbolic")
+    }
+
     /// Same single-letter shortcuts as the macOS app.
     fn key(self) -> char {
         match self {
@@ -897,8 +912,8 @@ impl Editor {
     }
 
     /// Development hook: `SHOTTER_TEST_EDITOR` draws a fixed set of
-    /// annotations and a crop. Add `snapshot` to photograph the editor
-    /// through the portal, and `save` to export and close afterwards.
+    /// annotations and a crop. Add `snapshot` to render the editor
+    /// to a PNG in the temp folder, and `save` to export and close afterwards.
     fn test_hook(self: &Rc<Self>, spec: &str) {
         let save = spec.contains("save");
         let snapshot = spec.contains("snapshot");
@@ -930,11 +945,11 @@ impl Editor {
             ed.canvas.queue_draw();
             eprintln!("shotter: editor test annotations drawn");
             if snapshot {
-                glib::spawn_future_local(async {
-                    glib::timeout_future(std::time::Duration::from_millis(500)).await;
-                    match crate::capture::portal_file(false, None::<&gtk::Window>).await {
-                        Ok(p) => eprintln!("shotter: editor snapshot {}", p.display()),
-                        Err(e) => eprintln!("shotter: editor snapshot failed: {e}"),
+                let window = ed.window.clone();
+                glib::timeout_add_local_once(std::time::Duration::from_millis(500), move || {
+                    match crate::render_window_png(window.upcast_ref(), "shotter-editor-test.png") {
+                        Some(p) => eprintln!("shotter: editor snapshot {}", p.display()),
+                        None => eprintln!("shotter: editor snapshot failed"),
                     }
                 });
             }
@@ -1005,9 +1020,10 @@ fn tool_bar() -> (gtk::Box, Vec<(Tool, gtk::ToggleButton)>) {
     let mut first: Option<gtk::ToggleButton> = None;
     for tool in Tool::ALL {
         let b = gtk::ToggleButton::builder()
-            .label(tool.label())
+            .icon_name(tool.icon())
             .tooltip_text(format!("{} ({})", tool.label(), tool.key().to_ascii_uppercase()))
             .build();
+        b.update_property(&[gtk::accessible::Property::Label(tool.label())]);
         b.set_group(first.as_ref());
         first.get_or_insert_with(|| b.clone());
         tools_box.append(&b);
