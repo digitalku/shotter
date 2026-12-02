@@ -11,13 +11,14 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 use adw::prelude::*;
 use gtk::{gio, glib};
 
-const APP_ID: &str = "io.github.digitalku.Shotter";
+const APP_ID: &str = "com.digitalku.shotter";
 
 fn main() -> glib::ExitCode {
     let app = adw::Application::builder()
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::HANDLES_OPEN)
         .build();
+    app.connect_startup(|_| setup_icons());
     app.connect_activate(build_window);
     // `shotter video.mp4` (or Open With) goes straight to the trimmer.
     app.connect_open(|app, files, _| {
@@ -27,6 +28,16 @@ fn main() -> glib::ExitCode {
     });
     app.connect_shutdown(|_| eprintln!("shotter: shutting down"));
     app.run()
+}
+
+/// Our icon comes from the installed hicolor theme; a `cargo run` build
+/// finds it in the source tree instead.
+fn setup_icons() {
+    let dev = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("data/icons");
+    if let (true, Some(display)) = (dev.is_dir(), gtk::gdk::Display::default()) {
+        gtk::IconTheme::for_display(&display).add_search_path(dev);
+    }
+    gtk::Window::set_default_icon_name(APP_ID);
 }
 
 #[derive(Clone)]
@@ -55,7 +66,7 @@ fn build_window(app: &adw::Application) {
         .visible(false)
         .build();
     let status = adw::StatusPage::builder()
-        .icon_name("camera-photo-symbolic")
+        .icon_name(APP_ID)
         .title("Shotter")
         .description("Screenshots and screen recordings for GNOME")
         .vexpand(true)

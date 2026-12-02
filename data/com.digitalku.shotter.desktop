@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Shotter
+Comment=Take screenshots and screen recordings, then edit or trim them
+Exec=shotter %F
+Icon=com.digitalku.shotter
+Terminal=false
+Categories=Graphics;GTK;GNOME;
+Keywords=screenshot;screen;capture;record;screencast;annotate;trim;
+MimeType=video/mp4;video/x-matroska;video/webm;
+StartupNotify=true
