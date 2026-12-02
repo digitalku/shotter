@@ -4,6 +4,7 @@ mod clipboard;
 mod editor;
 mod record;
 mod settings;
+mod tray;
 mod trim;
 mod upload;
 
@@ -23,7 +24,10 @@ fn main() -> glib::ExitCode {
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::HANDLES_OPEN)
         .build();
-    app.connect_startup(|_| setup_icons());
+    app.connect_startup(|app| {
+        setup_icons();
+        tray::start(app);
+    });
     app.connect_activate(build_window);
     // `shotter video.mp4` opens the trimmer, `shotter image.png` the editor.
     app.connect_open(|app, files, _| {
@@ -102,6 +106,8 @@ struct Ui {
     record_time: gtk::Label,
     audio: gtk::DropDown,
     recording: Rc<RefCell<Option<Rc<record::Recording>>>>,
+    /// Ticks the recording time while recording.
+    record_timer: Rc<RefCell<Option<glib::SourceId>>>,
 }
 
 fn build_window(app: &adw::Application) {
@@ -224,6 +230,7 @@ fn build_window(app: &adw::Application) {
         record_time,
         audio,
         recording: Rc::new(RefCell::new(None)),
+        record_timer: Rc::new(RefCell::new(None)),
     };
     let record = gio::SimpleAction::new("record", None);
     let ui_c = ui.clone();
@@ -290,12 +297,16 @@ fn build_window(app: &adw::Application) {
     }
 
     window.set_widget_name(PANEL);
+    window.set_hide_on_close(tray::active());
     return_after_documents(app);
     window.present();
 }
 
 async fn run_capture(mode: capture::Mode, app: &adw::Application, ui: &Ui) {
     let window = &ui.window;
+    // Started from the top-bar icon, the window may already be hidden; a
+    // cancelled capture leaves it as it was.
+    let was_visible = window.is_visible();
     // Keep our own window out of the shot. It has to be hidden: at opacity 0
     // GNOME still showed it in the capture, as an empty dark frame.
     // This applies to GNOME's picker too, where "Screen" would include us.
@@ -305,9 +316,12 @@ async fn run_capture(mode: capture::Mode, app: &adw::Application, ui: &Ui) {
         capture::Mode::Area => capture_area(app, window).await,
         _ => capture::take(mode, None::<&gtk::Window>).await,
     };
-    // A capture goes straight into the editor, which takes the panel's place.
-    if !matches!(result, Ok(_)) {
-        window.present();
+    // A capture goes straight into the editor, which takes the panel's place;
+    // an error is shown in the panel.
+    match &result {
+        Ok(_) => {}
+        Err(capture::Failure::Cancelled) if !was_visible => {}
+        Err(_) => window.present(),
     }
 
     let result = match result {
@@ -378,20 +392,30 @@ async fn start_recording(ui: &Ui, area: Option<area::LogicalRect>) {
     ui.record_btn.add_css_class("destructive-action");
     ui.record_time.set_label("● 0:00");
     ui.record_time.set_visible(true);
+    tray::set_recording(tray::Recording::On(0));
     let (label, weak) = (ui.record_time.clone(), Rc::downgrade(&rec));
-    glib::timeout_add_seconds_local(1, move || match weak.upgrade() {
+    let timer = glib::timeout_add_seconds_local(1, move || match weak.upgrade() {
         Some(rec) => {
             let secs = rec.elapsed().as_secs();
             label.set_label(&format!("● {}:{:02}", secs / 60, secs % 60));
+            tray::set_recording(tray::Recording::On(secs));
             glib::ControlFlow::Continue
         }
         None => glib::ControlFlow::Break,
     });
-    // Out of the way while recording; GNOME's top-bar indicator or this
-    // window's Stop button ends it. Minimizing before showing also works for
-    // a window hidden during area selection: it never appears on screen.
-    ui.window.minimize();
-    ui.window.set_visible(true);
+    // Not removed when replaced: an old timer ends by itself with its
+    // recording, and removing an ended source panics.
+    ui.record_timer.replace(Some(timer));
+    // Out of the way while recording; GNOME's top-bar indicator, our own
+    // icon, or this window's Stop button ends it. Without our icon the window
+    // stays in reach, minimized; minimizing before showing also works for a
+    // window hidden during area selection: it never appears on screen.
+    if tray::active() {
+        ui.window.set_visible(false);
+    } else {
+        ui.window.minimize();
+        ui.window.set_visible(true);
+    }
 
     // GNOME's "stop sharing" (or an encoder exit) ends it from outside.
     let ui = ui.clone();
@@ -406,9 +430,14 @@ async fn start_recording(ui: &Ui, area: Option<area::LogicalRect>) {
 async fn stop_recording(ui: &Ui) {
     let Some(rec) = ui.recording.borrow().clone() else { return };
     ui.record_btn.set_sensitive(false);
+    if let Some(timer) = ui.record_timer.take() {
+        timer.remove();
+    }
     ui.record_time.set_label("Saving…");
+    tray::set_recording(tray::Recording::Saving);
     let Some(result) = rec.finish().await else { return };
     *ui.recording.borrow_mut() = None;
+    tray::set_recording(tray::Recording::Off);
 
     ui.record_btn.set_label("Record Screen…");
     ui.record_btn.remove_css_class("destructive-action");
@@ -451,6 +480,7 @@ async fn stop_recording(ui: &Ui) {
 /// Select an area on a frozen screen, then record just that area.
 async fn record_area_flow(app: &adw::Application, ui: &Ui) {
     let window = &ui.window;
+    let was_visible = window.is_visible();
     window.set_visible(false);
     glib::timeout_future(Duration::from_millis(350)).await;
     let selection = match capture::frozen_desktop().await {
@@ -471,7 +501,8 @@ async fn record_area_flow(app: &adw::Application, ui: &Ui) {
                 window.present();
             }
         }
-        area::Outcome::Cancelled => window.present(),
+        area::Outcome::Cancelled if was_visible => window.present(),
+        area::Outcome::Cancelled => {}
     }
 }
 

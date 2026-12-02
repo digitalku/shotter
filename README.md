@@ -30,6 +30,10 @@ Wayland without extra permissions.
   `~/Videos/Screencasts`.
 - **Trimmer:** opens when a recording stops. Drag two handles to choose the part to keep, preview it, and save it as a
   new file. The cut is exact to the frame.
+- **Top-bar icon:** every capture and recording is one click away in the top bar. While recording, the icon turns
+  into a red dot with the time next to it: double-click it to stop, or click it and choose Stop Recording. With the
+  icon there, closing the window keeps Shotter running; **Quit** in the menu ends it. GNOME shows the icon through an
+  AppIndicator extension, which Ubuntu turns on by default; without one, Shotter works from its window.
 - **Upload:** the share button in the trimmer and the editor uploads the video or picture to
   [Catbox](https://catbox.moe) and copies the link, ready to paste into a chat. In the trimmer it uploads the kept
   part, saved first like Save does. Catbox takes files up to 200 MB and keeps them until they go two years without a
@@ -89,7 +93,7 @@ one second (with **Shift**, a tenth), and **Home** and **End** jump to the start
 ## Known limits
 
 - **No border around a recorded area.** GNOME gives apps no way to draw on top of other windows, so the area isn't
-  outlined while it records. GNOME's top-bar indicator shows that recording is on, and stops it.
+  outlined while it records. GNOME's top-bar indicator and Shotter's own icon show that recording is on, and stop it.
 - **Area recording asks for a monitor once.** The portal records whole monitors, and Shotter crops the selected area
   out of one. GNOME's sharing dialog appears the first time, and the choice is remembered after that.
 - **No global shortcuts yet.**
@@ -106,6 +110,7 @@ src/
   record.rs     screencast portal, GStreamer pipeline, audio, MP4 output
   trim.rs       trimmer window and ffmpeg export
   upload.rs     uploading to Catbox or Litterbox
+  tray.rs       the top-bar icon and its menu
   settings.rs   preferences in ~/.config/shotter/settings.ini
 data/           icons and the desktop entry
 Sources/        the original macOS app (Swift), kept for reference
