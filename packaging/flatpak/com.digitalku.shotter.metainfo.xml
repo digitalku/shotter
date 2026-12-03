@@ -78,7 +78,8 @@
           <li>Quick Area and Record Area show the frozen screen on every monitor, so an area can be picked on any of them.</li>
           <li>Full Screen takes only the monitor the pointer is on.</li>
           <li>Recording an area remembers the chosen monitor for each monitor, instead of asking again or picking the wrong one.</li>
-          <li>Global shortcuts, off until turned on in Keyboard Shortcuts in the main menu: Ctrl+Shift+3 for Full Screen, 4 for Quick Area, 5 for GNOME's screenshot tool, 6 and 7 to record or stop. GNOME lets you confirm or change the keys.</li>
+          <li>Global shortcuts, off until turned on in Keyboard Shortcuts in the main menu: Ctrl+Shift+3 for Full Screen, 4 for Quick Area, 5 for GNOME's screenshot tool, 6 and 7 to record or stop. GNOME lets you confirm the keys, and Settings changes them later, under Apps.</li>
+          <li>The first capture from a shortcut has GNOME ask whether Shotter may take screenshots; once allowed, the shortcuts work from any app.</li>
         </ul>
       </description>
     </release>
