@@ -407,11 +407,30 @@ async fn run_capture(mode: capture::Mode, app: &adw::Application, ui: &Ui) {
     // This applies to GNOME's picker too, where "Screen" would include us.
     window.set_visible(false);
     glib::timeout_future(Duration::from_millis(350)).await;
-    let result = match mode {
-        capture::Mode::Area => capture_area(app, window).await,
-        capture::Mode::Fullscreen => capture_full(app, window).await,
-        capture::Mode::Interactive => capture::take_interactive(None::<&gtk::Window>).await,
+    let grab = || async move {
+        match mode {
+            capture::Mode::Area => capture_area(app, window).await,
+            capture::Mode::Fullscreen => capture_full(app, window).await,
+            capture::Mode::Interactive => capture::take_interactive(None::<&gtk::Window>).await,
+        }
     };
+    let mut result = grab().await;
+    // GNOME asks for permission to take screenshots only while Shotter is in
+    // front, which it is not after a shortcut pressed in another app. Come
+    // forward, have GNOME ask, and on a yes take the capture after all.
+    if matches!(result, Err(capture::Failure::NotAllowed)) {
+        if let Some(token) = shortcuts::take_token() {
+            window.set_startup_id(&token);
+        }
+        window.present();
+        glib::timeout_future(Duration::from_millis(300)).await;
+        if capture::ask_permission(window).await.is_ok() {
+            eprintln!("shotter: screenshots allowed, capturing again");
+            window.set_visible(false);
+            glib::timeout_future(Duration::from_millis(350)).await;
+            result = grab().await;
+        }
+    }
     // A capture goes straight into the editor, which takes the panel's place;
     // an error is shown in the panel.
     match &result {

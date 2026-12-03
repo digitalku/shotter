@@ -130,8 +130,8 @@ pub async fn enable(app: &adw::Application, parent: Option<&impl IsA<gtk::Native
             match event {
                 Event::Activated(a) => {
                     let id = a.shortcut_id();
-                    eprintln!("shotter: shortcut {id}");
                     let token = a.options().get("activation_token").and_then(|v| v.downcast_ref::<String>().ok());
+                    eprintln!("shotter: shortcut {id}{}", if token.is_some() { "" } else { " (no activation token)" });
                     TOKEN.with(|t| *t.borrow_mut() = token.map(|t| (t, Instant::now())));
                     if SHORTCUTS.iter().any(|(name, _, _)| *name == id) {
                         app_c.activate_action(id, None);
