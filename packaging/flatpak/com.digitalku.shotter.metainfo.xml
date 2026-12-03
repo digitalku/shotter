@@ -20,6 +20,7 @@
       <li>Recordings of a monitor, a window or an area, with system audio, the microphone or both</li>
       <li>A trimmer that cuts exactly to the frame</li>
       <li>An icon in the top bar, which stops a recording with a double-click</li>
+      <li>A history of the last seven days of screenshots, whose annotations stay editable</li>
       <li>Upload a picture or a video and get a link to paste into a chat</li>
     </ul>
     <p>
@@ -47,6 +48,18 @@
   </requires>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.2.0" date="2026-12-03">
+      <description>
+        <p>Screenshots now stay editable for a week.</p>
+        <ul>
+          <li>History shows the screenshots of the last seven days. Open one to move, change or delete its arrows, boxes and text, or copy, upload or remove it from there.</li>
+          <li>The editor saves when it closes, so it has no Save button any more. Copy copies the picture and closes the editor.</li>
+          <li>The trimmer can copy the video, to paste into Files or a chat.</li>
+          <li>After a capture, closing the editor or trimmer no longer brings the main window back.</li>
+          <li>Closed editors and trimmers no longer stay in memory.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-12-03">
       <description>
         <p>The first release.</p>
