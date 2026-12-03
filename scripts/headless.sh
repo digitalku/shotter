@@ -20,22 +20,29 @@ set -eu
 
 root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 work=${TMPDIR:-/tmp}/shotter-headless
+# A Wayland socket path must fit in 108 bytes, so the runtime folder stays short.
+runtime=/run/user/$(id -u)/shotter-headless
 if [ -z "${INSIDE_HEADLESS:-}" ]; then
-  # The shell and the services it starts talk a lot; only Shotter's own
-  # lines are shown, once the session has ended.
-  mkdir -p "$work"
+  # The folders are set before the D-Bus session starts: the services it
+  # starts on demand inherit them. With the desktop's runtime folder, the
+  # documents portal started here took over /run/user/<uid>/doc, and on
+  # leaving it unmounted the desktop's own, breaking `flatpak run` for
+  # every app until xdg-document-portal was restarted.
+  mkdir -p "$work/config" "$work/data" "$work/cache" "$work/state" "$runtime"
+  chmod 700 "$runtime"
   : >"$work/shotter.log"
+  export XDG_RUNTIME_DIR="$runtime" XDG_CONFIG_HOME="$work/config" XDG_DATA_HOME="$work/data" \
+    XDG_CACHE_HOME="$work/cache" XDG_STATE_HOME="$work/state"
+  unset DBUS_SESSION_BUS_ADDRESS DISPLAY WAYLAND_DISPLAY
+  # The shell and its services talk a lot; only Shotter's own lines are
+  # shown, once the session has ended.
   INSIDE_HEADLESS=1 dbus-run-session -- "$0" "$@" >"$work/session.log" 2>&1 || true
+  # The session's own documents portal can leave its mount behind.
+  fusermount3 -u -z "$runtime/doc" 2>/dev/null || true
+  rm -rf "$runtime"
   grep '^shotter:' "$work/shotter.log" || true
   exit 0
 fi
-
-# A Wayland socket path must fit in 108 bytes, so the runtime folder stays short.
-runtime=/run/user/$(id -u)/shotter-headless
-mkdir -p "$work/config" "$work/data" "$runtime"
-chmod 700 "$runtime"
-export XDG_RUNTIME_DIR="$runtime" XDG_CONFIG_HOME="$work/config" XDG_DATA_HOME="$work/data"
-unset DISPLAY WAYLAND_DISPLAY
 
 vars=""
 while [ $# -gt 0 ] && [ "$1" != "--" ]; do
@@ -58,4 +65,3 @@ kill "$app" 2>/dev/null || true
 sleep 0.5
 kill "$shell" 2>/dev/null || true
 wait 2>/dev/null || true
-rm -rf "$runtime"

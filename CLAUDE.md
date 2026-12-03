@@ -116,4 +116,9 @@ ask the owner to try those.
 - **If `flatpak run` fails with *Can't find source path
   /run/user/1000/doc/by-app/…*** for every app, the documents portal lost its
   mount (`stat -f -c %T /run/user/1000/doc` says `tmpfs`). Run
-  `systemctl --user restart xdg-document-portal.service`.
+  `systemctl --user restart xdg-document-portal.service`. The usual cause is
+  a private D-Bus session (`dbus-run-session`) that ran Shotter, or anything
+  else that starts the portals, with the desktop's `XDG_RUNTIME_DIR`: its
+  documents portal takes over `/run/user/1000/doc` and unmounts it on
+  leaving. `scripts/headless.sh` sets its own folders first for this reason;
+  `dbus-run-session -- cargo test` starts no portal and is safe.
