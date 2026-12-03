@@ -30,6 +30,9 @@ pub struct Shot {
 pub enum Failure {
     /// The user backed out (Esc in GNOME's screenshot UI, etc.). Not an error.
     Cancelled,
+    /// GNOME would not take a screenshot without asking, and asks only while
+    /// a Shotter window is in front: a shortcut pressed in another app.
+    NotAllowed,
     Error(String),
 }
 
@@ -37,6 +40,7 @@ impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Failure::Cancelled => f.write_str("cancelled"),
+            Failure::NotAllowed => f.write_str("Shotter may not take screenshots without asking yet"),
             Failure::Error(msg) => f.write_str(msg),
         }
     }
@@ -76,7 +80,13 @@ pub async fn portal_file(interactive: bool, parent: Option<&impl IsA<gtk::Native
         .map_err(|e| match e {
             ashpd::Error::Response(r) => {
                 eprintln!("shotter: the screenshot portal answered {r:?}");
-                Failure::Cancelled
+                // Nobody is asked anything without `interactive` but the
+                // permission, so a refusal there is that.
+                if interactive || r == ashpd::desktop::ResponseError::Cancelled {
+                    Failure::Cancelled
+                } else {
+                    Failure::NotAllowed
+                }
             }
             e => Failure::Error(format!("Screenshot portal failed: {e}")),
         })?;
@@ -101,6 +111,15 @@ pub async fn frozen_desktop() -> Result<gdk::Texture, Failure> {
     let texture = load(&source);
     let _ = std::fs::remove_file(&source);
     Ok(texture?)
+}
+
+/// Take a screenshot only so that GNOME, while `parent` is in front, asks
+/// whether Shotter may take screenshots without asking, as Full Screen,
+/// Quick Area and the shortcuts do. The picture is thrown away.
+pub async fn ask_permission(parent: &impl IsA<gtk::Native>) -> Result<(), Failure> {
+    let file = portal_file(false, Some(parent)).await?;
+    let _ = std::fs::remove_file(file);
+    Ok(())
 }
 
 pub fn load(path: &Path) -> Result<gdk::Texture, String> {

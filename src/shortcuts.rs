@@ -302,7 +302,26 @@ pub fn show_dialog(app: &adw::Application, parent: &impl IsA<gtk::Widget>) {
                     Ok(())
                 };
                 match result {
-                    Ok(()) => settings::set("shortcuts", if on { "on" } else { "off" }),
+                    Ok(()) => {
+                        settings::set("shortcuts", if on { "on" } else { "off" });
+                        // A shortcut pressed in another app can't have GNOME
+                        // ask for permission to take screenshots; ask now,
+                        // while this dialog is in front.
+                        if on && let Some(parent) = dialog.root().and_downcast::<gtk::Window>() {
+                            match crate::capture::ask_permission(&parent).await {
+                                Ok(()) => eprintln!("shotter: screenshots allowed"),
+                                Err(e) => {
+                                    eprintln!("shotter: screenshots not allowed ({e})");
+                                    dialog.add_toast(
+                                        adw::Toast::builder()
+                                            .title("Without permission to take screenshots, only the recording shortcuts work. Turn it on in Settings, under Apps.")
+                                            .use_markup(false)
+                                            .build(),
+                                    );
+                                }
+                            }
+                        }
+                    }
                     Err(e) => {
                         busy.set(true);
                         switch.set_active(false);

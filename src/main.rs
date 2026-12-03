@@ -417,13 +417,23 @@ async fn run_capture(mode: capture::Mode, app: &adw::Application, ui: &Ui) {
     match &result {
         Ok(_) => {}
         Err(capture::Failure::Cancelled) if !was_visible => {}
-        Err(_) => window.present(),
+        Err(_) => {
+            // Brought up by a shortcut, the panel takes the keyboard on its token.
+            if let Some(token) = shortcuts::take_token() {
+                window.set_startup_id(&token);
+            }
+            window.present();
+        }
     }
 
     let result = match result {
         Ok(shot) => Ok(shot),
         Err(capture::Failure::Cancelled) => {
             eprintln!("shotter: capture cancelled");
+            return;
+        }
+        Err(capture::Failure::NotAllowed) => {
+            offer_permission(ui);
             return;
         }
         Err(capture::Failure::Error(e)) => Err(e),
@@ -461,6 +471,32 @@ async fn run_capture(mode: capture::Mode, app: &adw::Application, ui: &Ui) {
     }
 }
 
+/// GNOME refused a screenshot it would have asked about, had Shotter been in
+/// front. The panel is now: offer to ask from here.
+fn offer_permission(ui: &Ui) {
+    eprintln!("shotter: screenshots not allowed yet, offering to ask");
+    let toast = adw::Toast::builder()
+        .title("Allow Shotter to take screenshots, so the shortcuts work from any app")
+        .button_label("Allow…")
+        .use_markup(false)
+        .timeout(0)
+        .build();
+    let ui_c = ui.clone();
+    toast.connect_button_clicked(move |_| {
+        let ui = ui_c.clone();
+        glib::spawn_future_local(async move {
+            let title = match capture::ask_permission(&ui.window).await {
+                Ok(()) => "Allowed. Captures work from any app now.".to_owned(),
+                Err(capture::Failure::Error(e)) => e,
+                Err(_) => "Not allowed. Turn on screenshots for Shotter in Settings, under Apps.".to_owned(),
+            };
+            eprintln!("shotter: {title}");
+            ui.toasts.add_toast(adw::Toast::builder().title(title).use_markup(false).build());
+        });
+    });
+    ui.toasts.add_toast(toast);
+}
+
 /// The monitor under the pointer, cut out of a capture of the desktop.
 async fn capture_full(app: &adw::Application, window: &adw::ApplicationWindow) -> Result<capture::Shot, capture::Failure> {
     let desktop = capture::frozen_desktop().await?;
@@ -484,7 +520,8 @@ async fn start_recording(ui: &Ui, area: Option<area::LogicalRect>) {
     let audio = record::Audio::ALL.get(ui.audio.selected() as usize).copied().unwrap_or_default();
     let rec = match record::start(area, audio).await {
         Ok(rec) => Rc::new(rec),
-        Err(capture::Failure::Cancelled) => {
+        // The screen cast portal asks in its own dialog, never `NotAllowed`.
+        Err(capture::Failure::Cancelled | capture::Failure::NotAllowed) => {
             eprintln!("shotter: recording cancelled");
             return;
         }
@@ -597,9 +634,16 @@ async fn record_area_flow(app: &adw::Application, ui: &Ui) {
     let selection = match capture::frozen_desktop().await {
         Ok(desktop) => area::select(app.upcast_ref(), &desktop, None::<&gtk::Window>).await,
         Err(e) => {
+            if let Some(token) = shortcuts::take_token() {
+                window.set_startup_id(&token);
+            }
             window.present();
-            if let capture::Failure::Error(msg) = e {
-                ui.toasts.add_toast(adw::Toast::builder().title(msg).use_markup(false).build());
+            match e {
+                capture::Failure::Error(msg) => {
+                    ui.toasts.add_toast(adw::Toast::builder().title(msg).use_markup(false).build())
+                }
+                capture::Failure::NotAllowed => offer_permission(ui),
+                capture::Failure::Cancelled => {}
             }
             return;
         }
