@@ -47,8 +47,41 @@
   <requires>
     <display_length compare="ge">768</display_length>
   </requires>
+  <screenshots>
+    <screenshot type="default">
+      <caption>A screenshot marked up with a box, an arrow, text and a highlighter</caption>
+      <image type="source" width="752" height="682">https://flatpak.digitalku.com/screenshots/shotter/editor.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Quick Area: drag a rectangle on the frozen screen</caption>
+      <image type="source" width="1600" height="900">https://flatpak.digitalku.com/screenshots/shotter/quick-area.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>History keeps a week of screenshots, still editable</caption>
+      <image type="source" width="860" height="600">https://flatpak.digitalku.com/screenshots/shotter/history.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Cut the start and end off a recording</caption>
+      <image type="source" width="960" height="680">https://flatpak.digitalku.com/screenshots/shotter/trimmer.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Global shortcuts for capturing and recording from any app</caption>
+      <image type="source" width="720" height="520">https://flatpak.digitalku.com/screenshots/shotter/shortcuts.png</image>
+    </screenshot>
+  </screenshots>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.3.0" date="2026-12-03">
+      <description>
+        <p>Shotter now works across several monitors, and has global keyboard shortcuts.</p>
+        <ul>
+          <li>Quick Area and Record Area show the frozen screen on every monitor, so an area can be picked on any of them.</li>
+          <li>Full Screen takes only the monitor the pointer is on.</li>
+          <li>Recording an area remembers the chosen monitor for each monitor, instead of asking again or picking the wrong one.</li>
+          <li>Global shortcuts, off until turned on in Keyboard Shortcuts in the main menu: Ctrl+Shift+3 for Full Screen, 4 for Quick Area, 5 for GNOME's screenshot tool, 6 and 7 to record or stop. GNOME lets you confirm or change the keys.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.2.0" date="2026-12-03">
       <description>
         <p>Screenshots now stay editable for a week.</p>

@@ -143,7 +143,7 @@ src/
   tray.rs       the top-bar icon and its menu
   shortcuts.rs  global shortcuts (GlobalShortcuts portal) and their dialog
   settings.rs   preferences in ~/.config/shotter/settings.ini
-data/           icons and the desktop entry
+data/           icons, the desktop entry, and the screenshots GNOME Software shows
 packaging/      the Flatpak: manifest, metainfo, build scripts
 Sources/        the original macOS app (Swift), kept for reference
 ```

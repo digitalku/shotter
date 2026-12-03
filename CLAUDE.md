@@ -117,6 +117,13 @@ ask the owner to try those.
   release therefore bumps `Cargo.toml`, adds the metainfo release, commits and
   tags. Publishing continues in `~/Projects/software/Linux/digitalku-flatpak`:
   follow its `CLAUDE.md` and `RELEASING.md`, whose rules (GPG, upload) apply.
+- **Screenshots for GNOME Software** are `data/screenshots/*.png`, named in
+  the metainfo's `<screenshots>` at
+  `https://flatpak.digitalku.com/screenshots/shotter/`. That folder is
+  `site/screenshots/shotter/` in `digitalku-flatpak`, uploaded with the
+  site: copy them there when they change. They are made in
+  `scripts/headless.sh` (the test hooks' snapshots and an overlay
+  snapshot), never on the owner's screen.
 - `source.sh` runs `cargo vendor`, so the build is offline. A new crate needs
   nothing extra in the manifest.
 - **The sandbox sees only `~/Pictures` and `~/Videos`.** A file opened through

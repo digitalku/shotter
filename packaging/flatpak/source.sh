@@ -22,7 +22,7 @@ case "${1:-}" in
 esac
 
 # The original macOS app is kept in the repository for reference only.
-rm -rf "$src/Sources" "$src/Resources" "$src/Package.swift"
+rm -rf "$src/Sources" "$src/Resources" "$src/Package.swift" "$src/data/screenshots"
 
 # Run from inside the copy, so the config names the vendor folder relatively
 # and still holds inside the build sandbox.
