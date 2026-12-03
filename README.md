@@ -19,8 +19,8 @@ Wayland without extra permissions.
 
 ## Features
 
-- **Screenshots:** GNOME's own screenshot tool (area, window, or screen), the full screen in one click, or Quick Area,
-  which freezes the screen and lets you drag a rectangle. Each capture is copied to the clipboard and saved to
+- **Screenshots:** GNOME's own screenshot tool (area, window, or screen), Full Screen, which takes the whole monitor
+  the pointer is on in one click, or Quick Area, which freezes every monitor and lets you drag a rectangle on one. Each capture is copied to the clipboard and saved to
   `~/Pictures/Screenshots`.
 - **Editor:** crop, arrow, rectangle, text, pen, highlighter, and pixelate, in seven colours and twelve sizes. The
   tool, colour, and size you used last are there again next time. Select and move what you drew, undo and redo, and
@@ -81,6 +81,17 @@ To add Shotter to Activities for your user, with its icon and a desktop entry, r
 
 ## Keys
 
+**Global shortcuts** are off until you turn them on in the panel's menu, under **Keyboard Shortcuts**. GNOME then asks
+you to confirm the keys, or choose others; **Change…** in the same place opens that again.
+
+| Action | Suggested key |
+|---|---|
+| Full Screen (the monitor under the pointer) | Ctrl+Shift+3 |
+| Quick Area | Ctrl+Shift+4 |
+| GNOME's screenshot tool | Ctrl+Shift+5 |
+| Record a monitor or window, or stop | Ctrl+Shift+6 |
+| Record an area, or stop | Ctrl+Shift+7 |
+
 **Quick Area:** drag to select, hold **Shift** for a square, click or press **Enter** for the whole screen, and press
 **Esc** or right-click to cancel.
 
@@ -108,9 +119,13 @@ one second (with **Shift**, a tenth), and **Home** and **End** jump to the start
 
 - **No border around a recorded area.** GNOME gives apps no way to draw on top of other windows, so the area isn't
   outlined while it records. GNOME's top-bar indicator and Shotter's own icon show that recording is on, and stop it.
-- **Area recording asks for a monitor once.** The portal records whole monitors, and Shotter crops the selected area
-  out of one. GNOME's sharing dialog appears the first time, and the choice is remembered after that.
-- **No global shortcuts yet.**
+- **Area recording asks for a monitor once per monitor.** The portal records whole monitors, and Shotter crops the
+  selected area out of one. GNOME's sharing dialog appears the first time an area is recorded on a monitor: pick the
+  monitor the area is on, and the choice is remembered for that monitor after that.
+- **An area stays on one monitor.** With several monitors, Quick Area shows the frozen screen on each of them, and a
+  selection ends at the edge of the monitor where the drag began.
+- **Global shortcuts work while Shotter runs.** GNOME holds them for Shotter, which has to be running (with its
+  top-bar icon, closing the window keeps it so) to hear them.
 
 ## Development
 
@@ -126,6 +141,7 @@ src/
   trim.rs       trimmer window and ffmpeg export
   upload.rs     uploading to Catbox or Litterbox
   tray.rs       the top-bar icon and its menu
+  shortcuts.rs  global shortcuts (GlobalShortcuts portal) and their dialog
   settings.rs   preferences in ~/.config/shotter/settings.ini
 data/           icons and the desktop entry
 packaging/      the Flatpak: manifest, metainfo, build scripts
@@ -136,9 +152,11 @@ Sources/        the original macOS app (Swift), kept for reference
 - **Test hooks:** `SHOTTER_TEST_AREA="x,y,w,h"` completes an area selection by itself, `SHOTTER_TEST_EDITOR=snapshot,save`
   draws sample annotations and renders the editor to a PNG, `SHOTTER_TEST_TRIM="start,end,snapshot,save"` (or `copy`
   in place of `save`) sets a trim range, and `SHOTTER_TEST_HISTORY=snapshot,open` shows History and opens its newest
-  screenshot (`reopen` opens and closes it twice). Each one prints what it did to the terminal.
+  screenshot (`reopen` opens and closes it twice), and `SHOTTER_TEST_SHORTCUTS=snapshot` renders the Keyboard Shortcuts
+  dialog. Each one prints what it did to the terminal.
 - **Headless:** `scripts/headless.sh SHOTTER_TEST_HISTORY=snapshot` runs Shotter in a headless GNOME Shell with its
-  own folders, so the test hooks never touch your desktop. Its header explains the rest.
+  own folders, so the test hooks never touch your desktop. `MONITORS="1280x800 1024x768"` gives it two monitors, and
+  `ACTION=capture-area` starts a capture as the panel's button does. Its header explains the rest.
 - **App ID:** `com.digitalku.shotter`.
 - **Flatpak:** `packaging/flatpak/build-local.sh` builds the working tree and installs it from the local remote
   `shotter-local`. `packaging/flatpak/build-release.sh` builds a tagged release for the Digitalku remote, whose

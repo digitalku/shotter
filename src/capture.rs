@@ -13,7 +13,8 @@ use gtk::{gdk, gio, glib, prelude::*};
 pub enum Mode {
     /// Freeze the screen and let the user drag a rectangle in our overlay.
     Area,
-    /// Whole screen, no dialog (GNOME may ask for permission the first time).
+    /// The monitor under the pointer, no dialog (GNOME may ask for
+    /// permission the first time).
     Fullscreen,
     /// GNOME's own screenshot UI (area, window or screen).
     Interactive,
@@ -82,10 +83,9 @@ pub async fn portal_file(interactive: bool, parent: Option<&impl IsA<gtk::Native
         .ok_or_else(|| Failure::Error("The portal returned a URI that is not a local file".into()))
 }
 
-/// Full screen or GNOME picker: keep the portal's file under our name.
-pub async fn take(mode: Mode, parent: Option<&impl IsA<gtk::Native>>) -> Result<Shot, Failure> {
-    debug_assert!(mode != Mode::Area, "area capture goes through area::select");
-    let source = portal_file(mode == Mode::Interactive, parent).await?;
+/// GNOME's picker: keep the portal's file under our name.
+pub async fn take_interactive(parent: Option<&impl IsA<gtk::Native>>) -> Result<Shot, Failure> {
+    let source = portal_file(true, parent).await?;
     let path = move_to_screenshots_dir(&source)?;
     let texture = load(&path)?;
     Ok(Shot { path, texture })

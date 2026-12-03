@@ -1,8 +1,11 @@
 //! Area selection on a frozen copy of the screen.
 //!
-//! The whole desktop is captured first, then shown in a fullscreen window on
-//! one monitor so the user drags a rectangle over a still image. Wayland
-//! gives no list of other windows, so there is no window-picking mode here.
+//! The whole desktop is captured first, then each monitor shows its part of
+//! that still image in a fullscreen window of its own, so the user drags a
+//! rectangle on whichever monitor holds what they want. A selection stays
+//! on the monitor where the drag began, as a recording covers one monitor.
+//! Wayland gives no list of other windows, so there is no window-picking
+//! mode here.
 //!
 //! - drag: select (Shift keeps it square)
 //! - click without dragging, or Enter with nothing selected: whole monitor
@@ -18,17 +21,23 @@ use crate::capture::{self, PixelRect};
 /// Smallest drag, in logical pixels, that counts as a selection.
 const MIN_SIZE: f64 = 3.0;
 
+/// (x, y, width, height) in a monitor's logical pixels.
+type Rect = (f64, f64, f64, f64);
+
 #[derive(Default)]
 struct State {
-    pointer: Option<(f64, f64)>,
+    /// The monitor (index) the pointer is over, and where on it.
+    pointer: Option<(usize, f64, f64)>,
+    /// The monitor the selection is dragged on; `start` and `end` are on it.
+    screen: Option<usize>,
     start: Option<(f64, f64)>,
     end: Option<(f64, f64)>,
     square: bool,
 }
 
 impl State {
-    /// Selection in widget coordinates as (x, y, width, height).
-    fn selection(&self) -> Option<(f64, f64, f64, f64)> {
+    /// Selection in its monitor's coordinates as (x, y, width, height).
+    fn selection(&self) -> Option<Rect> {
         let (sx, sy) = self.start?;
         let (mut ex, mut ey) = self.end?;
         if self.square {
@@ -67,197 +76,339 @@ pub struct LogicalRect {
     pub h: f64,
 }
 
-/// Show `desktop` frozen on the monitor under `near` (or the first monitor)
-/// and wait for a selection.
+/// A monitor's logical geometry: x, y, width, height.
+type Geometry = (i32, i32, i32, i32);
+
+/// Show `desktop` frozen on every monitor and wait for a selection on one
+/// of them. The window on the monitor under `near` (or the first monitor)
+/// gets the keyboard.
 pub async fn select(app: &gtk::Application, desktop: &gdk::Texture, near: Option<&impl IsA<gtk::Native>>) -> Outcome {
-    let Some((monitor, region)) = monitor_region(desktop, near) else {
+    let Some(display) = gdk::Display::default() else {
         return Outcome::Cancelled;
     };
-    let mon_geo = monitor.geometry();
-    // Texture pixels per logical pixel on this monitor.
-    let scale = (region.width as f64 / mon_geo.width() as f64, region.height as f64 / mon_geo.height() as f64);
-    let frozen = capture::crop(desktop, region);
-
-    let picture = gtk::Picture::builder()
-        .paintable(&frozen)
-        .content_fit(gtk::ContentFit::Fill)
-        .can_shrink(true)
-        .build();
-    let canvas = gtk::DrawingArea::builder().hexpand(true).vexpand(true).build();
-    canvas.set_cursor_from_name(Some("crosshair"));
-    let overlay = gtk::Overlay::builder().child(&picture).build();
-    overlay.add_overlay(&canvas);
-
-    let window = gtk::Window::builder()
-        .application(app)
-        .title("Shotter selection")
-        .decorated(false)
-        .child(&overlay)
-        .build();
+    let monitors: Vec<gdk::Monitor> = display.monitors().iter::<gdk::Monitor>().filter_map(Result::ok).collect();
+    if monitors.is_empty() {
+        return Outcome::Cancelled;
+    }
+    let geos: Vec<Geometry> = monitors
+        .iter()
+        .map(|m| {
+            let g = m.geometry();
+            (g.x(), g.y(), g.width(), g.height())
+        })
+        .collect();
+    let regions = monitor_regions((desktop.width(), desktop.height()), &geos);
+    let focus = near
+        .and_then(|n| n.surface())
+        .and_then(|s| display.monitor_at_surface(&s))
+        .and_then(|m| monitors.iter().position(|x| *x == m))
+        .unwrap_or(0);
 
     let state = Rc::new(RefCell::new(State::default()));
-    let (tx, rx) = oneshot::channel::<Option<(f64, f64, f64, f64)>>();
+    let (tx, rx) = oneshot::channel::<Option<(usize, Rect)>>();
     let tx = Rc::new(RefCell::new(Some(tx)));
+    // Taken when the selection ends, which also lets the windows go: their
+    // handlers hold `finish`, and `finish` holds them.
+    let windows: Rc<RefCell<Vec<gtk::Window>>> = Rc::default();
 
-    // `finish(None)` cancels; `finish(Some(rect))` selects (logical px).
-    let finish = {
-        let (tx, window) = (tx.clone(), window.clone());
-        Rc::new(move |result: Option<(f64, f64, f64, f64)>| {
-            if let Some(tx) = tx.borrow_mut().take() {
-                let _ = tx.send(result);
+    // `finish(None)` cancels; `finish(Some((monitor, rect)))` selects.
+    let finish: Rc<dyn Fn(Option<(usize, Rect)>)> = {
+        let (tx, windows) = (tx.clone(), windows.clone());
+        Rc::new(move |result| {
+            let Some(tx) = tx.borrow_mut().take() else { return };
+            let _ = tx.send(result);
+            for w in windows.take() {
+                w.close();
             }
-            window.close();
         })
     };
-    let whole_monitor = (0.0, 0.0, mon_geo.width() as f64, mon_geo.height() as f64);
 
-    {
-        let state = state.clone();
-        canvas.set_draw_func(move |_, cr, w, h| draw(cr, w as f64, h as f64, &state.borrow(), scale));
-    }
+    let canvases: Vec<gtk::DrawingArea> = monitors
+        .iter()
+        .map(|_| {
+            let c = gtk::DrawingArea::builder().hexpand(true).vexpand(true).build();
+            c.set_cursor_from_name(Some("crosshair"));
+            c
+        })
+        .collect();
+    let weak: Rc<Vec<glib::WeakRef<gtk::DrawingArea>>> = Rc::new(canvases.iter().map(|c| c.downgrade()).collect());
+    let redraw_all = {
+        let weak = weak.clone();
+        move || weak.iter().filter_map(|w| w.upgrade()).for_each(|c| c.queue_draw())
+    };
+    let whole = |i: usize| (0.0, 0.0, geos[i].2 as f64, geos[i].3 as f64);
 
-    let motion = gtk::EventControllerMotion::new();
-    {
-        let (state, canvas) = (state.clone(), canvas.clone());
-        motion.connect_motion(move |_, x, y| {
-            state.borrow_mut().pointer = Some((x, y));
-            canvas.queue_draw();
-        });
-    }
-    canvas.add_controller(motion);
+    for (i, (monitor, canvas)) in monitors.iter().zip(&canvases).enumerate() {
+        let region = regions[i];
+        // Texture pixels per logical pixel on this monitor.
+        let scale = (region.width as f64 / geos[i].2 as f64, region.height as f64 / geos[i].3 as f64);
 
-    let drag = gtk::GestureDrag::new();
-    drag.set_button(gdk::BUTTON_PRIMARY);
-    {
-        let (state, canvas) = (state.clone(), canvas.clone());
-        drag.connect_drag_begin(move |_, x, y| {
-            let mut s = state.borrow_mut();
-            s.start = Some((x, y));
-            s.end = Some((x, y));
-            canvas.queue_draw();
-        });
-    }
-    {
-        let (state, canvas) = (state.clone(), canvas.clone());
-        drag.connect_drag_update(move |g, dx, dy| {
-            let mut s = state.borrow_mut();
-            if let Some((sx, sy)) = s.start {
-                let (w, h) = (canvas.width() as f64, canvas.height() as f64);
-                let end = ((sx + dx).clamp(0.0, w), (sy + dy).clamp(0.0, h));
-                s.end = Some(end);
-                s.pointer = Some(end);
-                s.square = g.current_event_state().contains(gdk::ModifierType::SHIFT_MASK);
-            }
-            canvas.queue_draw();
-        });
-    }
-    {
-        let (state, finish) = (state.clone(), finish.clone());
-        drag.connect_drag_end(move |_, _, _| {
-            let s = state.borrow();
-            if s.has_selection() {
-                let sel = s.selection();
-                drop(s);
-                finish(sel);
-            } else {
-                drop(s);
-                finish(Some(whole_monitor));
-            }
-        });
-    }
-    canvas.add_controller(drag);
+        let picture = gtk::Picture::builder()
+            .paintable(&capture::crop(desktop, region))
+            .content_fit(gtk::ContentFit::Fill)
+            .can_shrink(true)
+            .build();
+        let overlay = gtk::Overlay::builder().child(&picture).build();
+        overlay.add_overlay(canvas);
 
-    let right = gtk::GestureClick::new();
-    right.set_button(gdk::BUTTON_SECONDARY);
-    {
-        let finish = finish.clone();
-        right.connect_pressed(move |_, _, _, _| finish(None));
-    }
-    canvas.add_controller(right);
+        {
+            let state = state.clone();
+            canvas.set_draw_func(move |_, cr, w, h| draw(cr, w as f64, h as f64, &state.borrow(), i, scale));
+        }
 
-    let keys = gtk::EventControllerKey::new();
-    {
-        let (state, finish) = (state.clone(), finish.clone());
-        keys.connect_key_pressed(move |_, key, _, _| match key {
-            gdk::Key::Escape => {
-                finish(None);
-                glib::Propagation::Stop
-            }
-            gdk::Key::Return | gdk::Key::KP_Enter => {
+        let motion = gtk::EventControllerMotion::new();
+        {
+            let (state, redraw_all) = (state.clone(), redraw_all.clone());
+            motion.connect_motion(move |_, x, y| {
+                state.borrow_mut().pointer = Some((i, x, y));
+                redraw_all();
+            });
+        }
+        canvas.add_controller(motion);
+
+        let drag = gtk::GestureDrag::new();
+        drag.set_button(gdk::BUTTON_PRIMARY);
+        {
+            let (state, redraw_all) = (state.clone(), redraw_all.clone());
+            drag.connect_drag_begin(move |_, x, y| {
+                {
+                    let mut s = state.borrow_mut();
+                    s.screen = Some(i);
+                    s.start = Some((x, y));
+                    s.end = Some((x, y));
+                }
+                redraw_all();
+            });
+        }
+        {
+            let (state, weak, redraw_all) = (state.clone(), weak.clone(), redraw_all.clone());
+            drag.connect_drag_update(move |g, dx, dy| {
+                let Some(canvas) = weak[i].upgrade() else { return };
+                {
+                    let mut s = state.borrow_mut();
+                    if let Some((sx, sy)) = s.start {
+                        // The pointer may wander onto another monitor; the
+                        // selection stops at this one's edge.
+                        let (w, h) = (canvas.width() as f64, canvas.height() as f64);
+                        let end = ((sx + dx).clamp(0.0, w), (sy + dy).clamp(0.0, h));
+                        s.end = Some(end);
+                        s.pointer = Some((i, end.0, end.1));
+                        s.square = g.current_event_state().contains(gdk::ModifierType::SHIFT_MASK);
+                    }
+                }
+                redraw_all();
+            });
+        }
+        {
+            let (state, finish) = (state.clone(), finish.clone());
+            let all = whole(i);
+            drag.connect_drag_end(move |_, _, _| {
                 let s = state.borrow();
-                let sel = if s.has_selection() { s.selection() } else { Some(whole_monitor) };
+                let sel = if s.has_selection() { s.selection() } else { Some(all) };
                 drop(s);
-                finish(sel);
-                glib::Propagation::Stop
-            }
-            _ => glib::Propagation::Proceed,
-        });
-    }
-    window.add_controller(keys);
+                finish(sel.map(|r| (i, r)));
+            });
+        }
+        canvas.add_controller(drag);
 
-    {
-        let tx = tx.clone();
-        window.connect_close_request(move |_| {
-            if let Some(tx) = tx.borrow_mut().take() {
-                let _ = tx.send(None);
-            }
-            glib::Propagation::Proceed
-        });
+        let right = gtk::GestureClick::new();
+        right.set_button(gdk::BUTTON_SECONDARY);
+        {
+            let finish = finish.clone();
+            right.connect_pressed(move |_, _, _, _| finish(None));
+        }
+        canvas.add_controller(right);
+
+        let window = gtk::Window::builder()
+            .application(app)
+            .title("Shotter selection")
+            .decorated(false)
+            .child(&overlay)
+            .build();
+
+        let keys = gtk::EventControllerKey::new();
+        {
+            let (state, finish) = (state.clone(), finish.clone());
+            let wholes: Vec<Rect> = (0..geos.len()).map(whole).collect();
+            keys.connect_key_pressed(move |_, key, _, _| match key {
+                gdk::Key::Escape => {
+                    finish(None);
+                    glib::Propagation::Stop
+                }
+                gdk::Key::Return | gdk::Key::KP_Enter => {
+                    let s = state.borrow();
+                    // Nothing selected: the monitor under the pointer, or
+                    // this window's if the pointer was never seen.
+                    let sel = match (s.screen, s.selection()) {
+                        (Some(m), Some(r)) if s.has_selection() => (m, r),
+                        _ => {
+                            let m = s.pointer.map_or(i, |(m, _, _)| m);
+                            (m, wholes[m])
+                        }
+                    };
+                    drop(s);
+                    finish(Some(sel));
+                    glib::Propagation::Stop
+                }
+                _ => glib::Propagation::Proceed,
+            });
+        }
+        window.add_controller(keys);
+
+        {
+            let finish = finish.clone();
+            window.connect_close_request(move |_| {
+                finish(None);
+                glib::Propagation::Proceed
+            });
+        }
+
+        window.fullscreen_on_monitor(monitor);
+        windows.borrow_mut().push(window);
     }
 
     if let Some(spec) = std::env::var("SHOTTER_TEST_AREA").ok().filter(|s| !s.is_empty()) {
-        test_hook(&spec, state.clone(), canvas.clone(), finish.clone());
+        test_hook(&spec, &geos, state.clone(), redraw_all.clone(), finish.clone());
     }
 
-    window.fullscreen_on_monitor(&monitor);
-    window.present();
+    // The focused monitor's window last, so it takes the keyboard.
+    let shown = windows.borrow().clone();
+    for (i, w) in shown.iter().enumerate() {
+        if i != focus {
+            w.present();
+        }
+    }
+    // Started by a global shortcut, GNOME gives the keyboard on its token.
+    if let Some(token) = crate::shortcuts::take_token() {
+        shown[focus].set_startup_id(&token);
+    }
+    shown[focus].present();
+    drop(shown);
 
     match rx.await.ok().flatten() {
-        Some((x, y, w, h)) => Outcome::Area(Selection {
-            pixels: PixelRect {
-                x: region.x + (x * scale.0).round() as i32,
-                y: region.y + (y * scale.1).round() as i32,
-                width: ((w * scale.0).round() as i32).max(1),
-                height: ((h * scale.1).round() as i32).max(1),
-            },
-            logical: LogicalRect { x: mon_geo.x() as f64 + x, y: mon_geo.y() as f64 + y, w, h },
-        }),
+        Some((i, rect)) => Outcome::Area(selection_on(geos[i], regions[i], rect)),
         None => Outcome::Cancelled,
     }
 }
 
-/// The monitor to select on, and its rectangle inside the desktop texture.
-/// The portal captures every monitor as one image laid out like the logical
-/// monitor geometry, so the texture is mapped onto their bounding box.
-fn monitor_region(desktop: &gdk::Texture, near: Option<&impl IsA<gtk::Native>>) -> Option<(gdk::Monitor, PixelRect)> {
+/// The part of `desktop` on the monitor under the pointer, or `None` with
+/// a single monitor, where that is all of it.
+///
+/// Wayland tells a window where the pointer is only once the pointer is
+/// over it, so every monitor is covered for a moment by its own part of
+/// the frozen desktop, which looks just like the screen, and the first
+/// window the pointer enters names the monitor. If none hears from the
+/// pointer in time, the monitor under `near`, or the first one, is taken.
+pub async fn pointer_monitor(
+    app: &gtk::Application,
+    desktop: &gdk::Texture,
+    near: Option<&impl IsA<gtk::Native>>,
+) -> Option<PixelRect> {
     let display = gdk::Display::default()?;
     let monitors: Vec<gdk::Monitor> = display.monitors().iter::<gdk::Monitor>().filter_map(Result::ok).collect();
-    let target = near
+    if monitors.len() < 2 {
+        return None;
+    }
+    let geos: Vec<Geometry> = monitors
+        .iter()
+        .map(|m| {
+            let g = m.geometry();
+            (g.x(), g.y(), g.width(), g.height())
+        })
+        .collect();
+    let regions = monitor_regions((desktop.width(), desktop.height()), &geos);
+    let fallback = near
         .and_then(|n| n.surface())
         .and_then(|s| display.monitor_at_surface(&s))
-        .or_else(|| monitors.first().cloned())?;
+        .and_then(|m| monitors.iter().position(|x| *x == m))
+        .unwrap_or(0);
 
-    let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
-    for g in monitors.iter().map(|m| m.geometry()) {
-        x0 = x0.min(g.x());
-        y0 = y0.min(g.y());
-        x1 = x1.max(g.x() + g.width());
-        y1 = y1.max(g.y() + g.height());
-    }
-    let sx = desktop.width() as f64 / (x1 - x0) as f64;
-    let sy = desktop.height() as f64 / (y1 - y0) as f64;
-    let g = target.geometry();
-    let region = PixelRect {
-        x: ((g.x() - x0) as f64 * sx).round() as i32,
-        y: ((g.y() - y0) as f64 * sy).round() as i32,
-        width: (g.width() as f64 * sx).round() as i32,
-        height: (g.height() as f64 * sy).round() as i32,
+    let (tx, rx) = oneshot::channel::<usize>();
+    let tx = Rc::new(RefCell::new(Some(tx)));
+    let windows: Vec<gtk::Window> = monitors
+        .iter()
+        .zip(&regions)
+        .enumerate()
+        .map(|(i, (monitor, region))| {
+            let picture = gtk::Picture::builder()
+                .paintable(&capture::crop(desktop, *region))
+                .content_fit(gtk::ContentFit::Fill)
+                .can_shrink(true)
+                .build();
+            let window = gtk::Window::builder()
+                .application(app)
+                .title("Shotter")
+                .decorated(false)
+                .child(&picture)
+                .build();
+            let motion = gtk::EventControllerMotion::new();
+            let seen = {
+                let tx = tx.clone();
+                move || {
+                    if let Some(tx) = tx.borrow_mut().take() {
+                        let _ = tx.send(i);
+                    }
+                }
+            };
+            let seen2 = seen.clone();
+            motion.connect_enter(move |_, _, _| seen());
+            motion.connect_motion(move |_, _, _| seen2());
+            window.add_controller(motion);
+            window.fullscreen_on_monitor(monitor);
+            window
+        })
+        .collect();
+    windows.iter().for_each(|w| w.present());
+
+    let wait = std::pin::pin!(glib::timeout_future(std::time::Duration::from_millis(600)));
+    let found = match futures_util::future::select(rx, wait).await {
+        futures_util::future::Either::Left((Ok(i), _)) => Some(i),
+        _ => None,
     };
-    Some((target, region))
+    windows.iter().for_each(|w| w.close());
+    let i = found.unwrap_or(fallback);
+    eprintln!("shotter: full screen on monitor {i}{}", if found.is_some() { "" } else { " (pointer not seen)" });
+    Some(regions[i])
 }
 
-fn draw(cr: &cairo::Context, w: f64, h: f64, s: &State, scale: (f64, f64)) {
-    let sel = s.selection().filter(|_| s.has_selection());
+/// `rect` on the monitor at `geo`, whose part of the desktop texture is
+/// `region`, as a selection of the whole desktop.
+fn selection_on(geo: Geometry, region: PixelRect, (x, y, w, h): Rect) -> Selection {
+    let scale = (region.width as f64 / geo.2 as f64, region.height as f64 / geo.3 as f64);
+    Selection {
+        pixels: PixelRect {
+            x: region.x + (x * scale.0).round() as i32,
+            y: region.y + (y * scale.1).round() as i32,
+            width: ((w * scale.0).round() as i32).max(1),
+            height: ((h * scale.1).round() as i32).max(1),
+        },
+        logical: LogicalRect { x: geo.0 as f64 + x, y: geo.1 as f64 + y, w, h },
+    }
+}
+
+/// Each monitor's rectangle inside the desktop texture (`size`, in pixels).
+/// The portal captures every monitor as one image laid out like the logical
+/// monitor geometry, at one scale throughout, so the texture is mapped onto
+/// the monitors' bounding box.
+fn monitor_regions(size: (i32, i32), geos: &[Geometry]) -> Vec<PixelRect> {
+    let x0 = geos.iter().map(|g| g.0).min().unwrap_or(0);
+    let y0 = geos.iter().map(|g| g.1).min().unwrap_or(0);
+    let x1 = geos.iter().map(|g| g.0 + g.2).max().unwrap_or(1);
+    let y1 = geos.iter().map(|g| g.1 + g.3).max().unwrap_or(1);
+    let sx = size.0 as f64 / (x1 - x0).max(1) as f64;
+    let sy = size.1 as f64 / (y1 - y0).max(1) as f64;
+    geos.iter()
+        .map(|&(x, y, w, h)| PixelRect {
+            x: ((x - x0) as f64 * sx).round() as i32,
+            y: ((y - y0) as f64 * sy).round() as i32,
+            width: (w as f64 * sx).round() as i32,
+            height: (h as f64 * sy).round() as i32,
+        })
+        .collect()
+}
+
+fn draw(cr: &cairo::Context, w: f64, h: f64, s: &State, screen: usize, scale: (f64, f64)) {
+    let sel = s.selection().filter(|_| s.has_selection() && s.screen == Some(screen));
 
     // Dim everything outside the selection.
     cr.set_source_rgba(0.0, 0.0, 0.0, 0.4);
@@ -270,7 +421,8 @@ fn draw(cr: &cairo::Context, w: f64, h: f64, s: &State, scale: (f64, f64)) {
 
     // Crosshair through the pointer while nothing is being dragged.
     if s.start.is_none()
-        && let Some((px, py)) = s.pointer
+        && let Some((on, px, py)) = s.pointer
+        && on == screen
     {
         cr.set_line_width(1.0);
         cr.set_source_rgba(1.0, 1.0, 1.0, 0.6);
@@ -323,28 +475,38 @@ fn rounded_rect(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
     cr.close_path();
 }
 
-/// Development hook: `SHOTTER_TEST_AREA="x,y,w,h"` (logical pixels) draws
-/// that selection after 1.5 s and completes it 1.5 s later, so the overlay
-/// and the crop can be checked without a mouse.
+/// Development hook: `SHOTTER_TEST_AREA="x,y,w,h"` (global logical
+/// pixels, on one monitor) draws that selection after 1.5 s and completes it
+/// 1.5 s later, so the overlay and the crop can be checked without a mouse.
 fn test_hook(
     spec: &str,
+    geos: &[Geometry],
     state: Rc<RefCell<State>>,
-    canvas: gtk::DrawingArea,
-    finish: Rc<dyn Fn(Option<(f64, f64, f64, f64)>)>,
+    redraw_all: impl Fn() + 'static,
+    finish: Rc<dyn Fn(Option<(usize, Rect)>)>,
 ) {
     let v: Vec<f64> = spec.split(',').filter_map(|p| p.trim().parse().ok()).collect();
     let [x, y, w, h] = v[..] else {
         eprintln!("shotter: SHOTTER_TEST_AREA must be x,y,w,h");
         return;
     };
+    let on = |&(gx, gy, gw, gh): &Geometry| {
+        x >= gx as f64 && y >= gy as f64 && x < (gx + gw) as f64 && y < (gy + gh) as f64
+    };
+    let Some(screen) = geos.iter().position(on) else {
+        eprintln!("shotter: SHOTTER_TEST_AREA starts on no monitor");
+        return;
+    };
+    let (x, y) = (x - geos[screen].0 as f64, y - geos[screen].1 as f64);
     glib::timeout_add_local_once(std::time::Duration::from_millis(1500), move || {
         {
             let mut s = state.borrow_mut();
+            s.screen = Some(screen);
             s.start = Some((x, y));
             s.end = Some((x + w, y + h));
         }
-        canvas.queue_draw();
-        eprintln!("shotter: test selection drawn");
+        redraw_all();
+        eprintln!("shotter: test selection drawn on monitor {screen}");
         if std::env::var_os("SHOTTER_TEST_SNAPSHOT").is_some() {
             // Photograph the overlay itself; the portal file is kept.
             glib::spawn_future_local(async {
@@ -356,7 +518,40 @@ fn test_hook(
         }
         glib::timeout_add_local_once(std::time::Duration::from_millis(1500), move || {
             let sel = state.borrow().selection();
-            finish(sel);
+            finish(sel.map(|r| (screen, r)));
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LogicalRect, PixelRect, monitor_regions, selection_on};
+
+    #[test]
+    fn regions_follow_the_monitor_layout() {
+        // 1920x1080 on the left, 1280x1024 to its right, lower down, in a
+        // capture at scale 2 (the larger scale of the two).
+        let geos = [(0, 0, 1920, 1080), (1920, 200, 1280, 1024)];
+        let r = monitor_regions((6400, 2448), &geos);
+        assert_eq!(r[0], PixelRect { x: 0, y: 0, width: 3840, height: 2160 });
+        assert_eq!(r[1], PixelRect { x: 3840, y: 400, width: 2560, height: 2048 });
+    }
+
+    #[test]
+    fn regions_start_at_the_top_left_monitor() {
+        // A monitor left of and above the primary one has negative coordinates.
+        let geos = [(0, 0, 1000, 800), (-1000, -100, 1000, 800)];
+        let r = monitor_regions((2000, 900), &geos);
+        assert_eq!(r[0], PixelRect { x: 1000, y: 100, width: 1000, height: 800 });
+        assert_eq!(r[1], PixelRect { x: 0, y: 0, width: 1000, height: 800 });
+    }
+
+    #[test]
+    fn selection_maps_to_the_desktop_and_global_coordinates() {
+        let geo = (1920, 200, 1280, 1024);
+        let region = PixelRect { x: 3840, y: 400, width: 2560, height: 2048 };
+        let s = selection_on(geo, region, (10.0, 20.0, 100.0, 50.0));
+        assert_eq!(s.pixels, PixelRect { x: 3860, y: 440, width: 200, height: 100 });
+        assert_eq!(s.logical, LogicalRect { x: 1930.0, y: 220.0, w: 100.0, h: 50.0 });
+    }
 }

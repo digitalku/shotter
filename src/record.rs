@@ -152,7 +152,10 @@ pub async fn start(area: Option<LogicalRect>, audio: Audio) -> Result<Recording,
         ));
     }
     let cursor = if modes.contains(CursorMode::EMBEDDED) { CursorMode::EMBEDDED } else { CursorMode::HIDDEN };
-    let token = area.and_then(|_| std::fs::read_to_string(token_path()).ok());
+    // GNOME remembers one monitor per restore token, so each monitor keeps
+    // its own: an area on another monitor must not reuse the last one's.
+    let area_monitor = area.and_then(monitor_of);
+    let token = area_monitor.as_ref().and_then(|m| std::fs::read_to_string(token_path(m)).ok());
     let options = SelectSourcesOptions::default()
         .set_cursor_mode(cursor)
         .set_multiple(false);
@@ -183,19 +186,30 @@ pub async fn start(area: Option<LogicalRect>, audio: Audio) -> Result<Recording,
     };
     let node = stream.pipe_wire_node_id();
     let size = stream.size();
-    if let Some(t) = streams.restore_token() {
-        save_token(t);
+    // The token is for whichever monitor was picked, which may not be the
+    // area's; it is kept for that monitor all the same.
+    if let Some(t) = streams.restore_token()
+        && let Some(m) = stream.position().and_then(|(x, y)| monitor_at(x, y)).or_else(|| area_monitor.clone())
+    {
+        save_token(&m, t);
     }
     let crop = match area {
         Some(a) => match area_crop(a, stream.position(), size) {
             Some(c) => Some(c),
             None => {
                 let _ = session.close().await;
-                // Forget the remembered monitor so the next try asks again.
-                let _ = std::fs::remove_file(token_path());
-                return Err(Failure::Error(
-                    "The area is not on the monitor chosen for recording. Try again and pick that monitor.".into(),
-                ));
+                // A token stored for the area's monitor that brought up
+                // another one is no good: the next try asks again.
+                let chosen = stream.position().and_then(|(x, y)| monitor_at(x, y));
+                if let Some(m) = &area_monitor
+                    && chosen.as_ref() != Some(m)
+                {
+                    let _ = std::fs::remove_file(token_path(m));
+                }
+                let name = area_monitor.as_ref().map(monitor_name).unwrap_or_else(|| "that monitor".into());
+                return Err(Failure::Error(format!(
+                    "The area is on {name}, but another monitor was chosen for recording. Try again and pick {name}."
+                )));
             }
         },
         None => odd_size_crop(size),
@@ -251,12 +265,14 @@ fn area_crop(area: LogicalRect, position: Option<(i32, i32)>, size: Option<(i32,
     crop_for(area, (px as f64, py as f64), (mw as f64, mh as f64), scale)
 }
 
-fn monitor_at(x: i32, y: i32) -> Option<gtk::gdk::Monitor> {
-    let display = gtk::gdk::Display::default()?;
+fn monitors() -> Vec<gtk::gdk::Monitor> {
+    let Some(display) = gtk::gdk::Display::default() else { return Vec::new() };
     let monitors = display.monitors();
-    (0..monitors.n_items())
-        .filter_map(|i| monitors.item(i).and_downcast::<gtk::gdk::Monitor>())
-        .find(|m| m.geometry().x() == x && m.geometry().y() == y)
+    (0..monitors.n_items()).filter_map(|i| monitors.item(i).and_downcast::<gtk::gdk::Monitor>()).collect()
+}
+
+fn monitor_at(x: i32, y: i32) -> Option<gtk::gdk::Monitor> {
+    monitors().into_iter().find(|m| m.geometry().x() == x && m.geometry().y() == y)
 }
 
 fn crop_for(area: LogicalRect, pos: (f64, f64), size: (f64, f64), scale: f64) -> Option<Crop> {
@@ -276,17 +292,44 @@ fn crop_for(area: LogicalRect, pos: (f64, f64), size: (f64, f64), scale: f64) ->
     Some(Crop { left, top, right: bw - left - w, bottom: bh - top - h })
 }
 
-fn token_path() -> PathBuf {
-    glib::user_config_dir().join("shotter").join("screencast-restore-token")
+/// The monitor holding the middle of `area` (global logical coordinates).
+fn monitor_of(area: LogicalRect) -> Option<gtk::gdk::Monitor> {
+    let (cx, cy) = (area.x + area.w / 2.0, area.y + area.h / 2.0);
+    monitors().into_iter().find(|m| {
+        let g = m.geometry();
+        cx >= g.x() as f64 && cy >= g.y() as f64 && cx < (g.x() + g.width()) as f64 && cy < (g.y() + g.height()) as f64
+    })
+}
+
+/// The name GNOME's sharing dialog shows for a monitor, as far as GTK knows it.
+fn monitor_name(m: &gtk::gdk::Monitor) -> String {
+    m.description()
+        .or_else(|| m.connector())
+        .map(|n| format!("“{n}”"))
+        .unwrap_or_else(|| "that monitor".into())
+}
+
+/// One restore token per monitor, named after its connector (`DP-1`), or its
+/// position when GTK doesn't know the connector.
+fn token_path(m: &gtk::gdk::Monitor) -> PathBuf {
+    let g = m.geometry();
+    let key = m
+        .connector()
+        .map(|c| c.replace(['/', '\\'], "_"))
+        .filter(|c| !c.is_empty() && !c.starts_with('.'))
+        .unwrap_or_else(|| format!("{}x{}", g.x(), g.y()));
+    glib::user_config_dir().join("shotter").join("screencast-restore-tokens").join(key)
 }
 
 /// Restore tokens are single-use; every session hands out the next one.
-fn save_token(token: &str) {
-    let path = token_path();
+fn save_token(m: &gtk::gdk::Monitor, token: &str) {
+    let path = token_path(m);
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
     let _ = std::fs::write(path, token);
+    // The single token of earlier versions, for whichever monitor it was.
+    let _ = std::fs::remove_file(glib::user_config_dir().join("shotter").join("screencast-restore-token"));
 }
 
 /// The gst-launch description for one recording.

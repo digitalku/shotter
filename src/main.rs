@@ -5,6 +5,7 @@ mod editor;
 mod history;
 mod record;
 mod settings;
+mod shortcuts;
 mod tray;
 mod trim;
 mod upload;
@@ -30,6 +31,21 @@ fn main() -> glib::ExitCode {
         .flags(gio::ApplicationFlags::HANDLES_OPEN)
         .build();
     app.connect_startup(|app| {
+        // A program run from the host has no app ID the portals can see;
+        // without one GNOME keeps no global shortcuts for it. This has to
+        // come before any other portal call.
+        let app_c = app.clone();
+        glib::spawn_future_local(async move {
+            match ashpd::AppID::try_from(APP_ID) {
+                Ok(id) => {
+                    if let Err(e) = ashpd::register_host_app(id).await {
+                        eprintln!("shotter: could not register with the portals ({e})");
+                    }
+                }
+                Err(e) => eprintln!("shotter: bad app ID ({e})"),
+            }
+            shortcuts::start(&app_c);
+        });
         setup_icons();
         tray::start(app);
         history::prune();
@@ -183,6 +199,7 @@ fn build_window(app: &adw::Application) {
         .build();
     let full_btn = gtk::Button::builder()
         .label("Full Screen")
+        .tooltip_text("The whole monitor the pointer is on")
         .action_name("app.capture-full")
         .css_classes(["pill"])
         .build();
@@ -249,6 +266,16 @@ fn build_window(app: &adw::Application) {
             .label("Trim Video…")
             .tooltip_text("Cut the start or end off a video")
             .action_name("app.trim")
+            .build(),
+    );
+    let menu = gio::Menu::new();
+    menu.append(Some("Keyboard Shortcuts"), Some("app.shortcuts"));
+    header.pack_end(
+        &gtk::MenuButton::builder()
+            .icon_name("open-menu-symbolic")
+            .tooltip_text("Main Menu")
+            .menu_model(&menu)
+            .primary(true)
             .build(),
     );
     header.pack_end(
@@ -319,6 +346,14 @@ fn build_window(app: &adw::Application) {
     history_action.connect_activate(move |_, _| history::show(&app_c));
     app.add_action(&history_action);
 
+    let shortcuts_action = gio::SimpleAction::new("shortcuts", None);
+    let (app_c, window_c) = (app.clone(), window.clone());
+    shortcuts_action.connect_activate(move |_, _| {
+        window_c.present();
+        shortcuts::show_dialog(&app_c, &window_c);
+    });
+    app.add_action(&shortcuts_action);
+
     let trim_action = gio::SimpleAction::new("trim", None);
     let (window_c, app_c) = (window.clone(), app.clone());
     trim_action.connect_activate(move |_, _| {
@@ -357,6 +392,9 @@ fn build_window(app: &adw::Application) {
     if let Some(spec) = std::env::var("SHOTTER_TEST_HISTORY").ok().filter(|s| !s.is_empty()) {
         history::test_hook(app, &spec);
     }
+    if std::env::var("SHOTTER_TEST_SHORTCUTS").is_ok_and(|s| s.contains("snapshot")) {
+        shortcuts::test_hook(app, &window);
+    }
 }
 
 async fn run_capture(mode: capture::Mode, app: &adw::Application, ui: &Ui) {
@@ -371,7 +409,8 @@ async fn run_capture(mode: capture::Mode, app: &adw::Application, ui: &Ui) {
     glib::timeout_future(Duration::from_millis(350)).await;
     let result = match mode {
         capture::Mode::Area => capture_area(app, window).await,
-        _ => capture::take(mode, None::<&gtk::Window>).await,
+        capture::Mode::Fullscreen => capture_full(app, window).await,
+        capture::Mode::Interactive => capture::take_interactive(None::<&gtk::Window>).await,
     };
     // A capture goes straight into the editor, which takes the panel's place;
     // an error is shown in the panel.
@@ -420,6 +459,16 @@ async fn run_capture(mode: capture::Mode, app: &adw::Application, ui: &Ui) {
             ui.toasts.add_toast(adw::Toast::builder().title(msg).use_markup(false).build());
         }
     }
+}
+
+/// The monitor under the pointer, cut out of a capture of the desktop.
+async fn capture_full(app: &adw::Application, window: &adw::ApplicationWindow) -> Result<capture::Shot, capture::Failure> {
+    let desktop = capture::frozen_desktop().await?;
+    let shot = match area::pointer_monitor(app.upcast_ref(), &desktop, Some(window)).await {
+        Some(region) => capture::crop(&desktop, region),
+        None => desktop,
+    };
+    Ok(capture::save_texture(&shot)?)
 }
 
 /// Freeze the desktop, let the user select, then crop and save.

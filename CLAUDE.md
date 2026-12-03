@@ -93,8 +93,19 @@ ask the owner to try those.
   clipboard, which can offer several types but needs a click in the window
   just before (`src/clipboard.rs`).
 - **Wayland limits, accepted:** no border around a recorded area (no overlay
-  windows), no keystroke overlay, no always-on-top pins. Global shortcuts are
-  still to come.
+  windows), no keystroke overlay, no always-on-top pins.
+- **Monitors:** the Screenshot portal gives one image of every monitor, laid
+  out like their logical geometry at one scale (`area::monitor_regions`).
+  Quick Area shows each monitor's part in a window of its own. Wayland tells
+  no app where the pointer is, so Full Screen covers every monitor with its
+  frozen part for a moment and takes the one the pointer enters
+  (`area::pointer_monitor`). Area recording keeps a ScreenCast restore token
+  per monitor.
+- **Global shortcuts** go through the GlobalShortcuts portal
+  (`src/shortcuts.rs`), off until turned on. A host build registers its app
+  ID with the portals at start-up (`ashpd::register_host_app`), before any
+  other portal call; without it GNOME keeps no shortcuts for it, and
+  permissions and restore tokens follow that ID.
 
 ## Flatpak
 

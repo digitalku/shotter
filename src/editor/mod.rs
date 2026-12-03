@@ -410,6 +410,10 @@ fn open_with(app: &adw::Application, path: PathBuf, texture: &gdk::Texture, doc:
         crate::on_closed(&window, move || OPEN_ENTRIES.with_borrow_mut(|open| open.retain(|(d, _)| *d != dir)));
     }
     crate::add_document(app, &window);
+    // Opened by a global shortcut, the editor takes the keyboard on its token.
+    if let Some(token) = crate::shortcuts::take_token() {
+        window.set_startup_id(&token);
+    }
     window.present();
     canvas.grab_focus();
 }
