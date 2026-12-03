@@ -29,7 +29,7 @@ Wayland without extra permissions.
   can be off, system audio, the microphone, or both mixed together. Recordings are H.264 and AAC in MP4, saved to
   `~/Videos/Screencasts`.
 - **Trimmer:** opens when a recording stops. Drag two handles to choose the part to keep, preview it, and save it as a
-  new file. The cut is exact to the frame.
+  new file, or copy it to paste into Files or a chat. The cut is exact to the frame.
 - **Top-bar icon:** every capture and recording is one click away in the top bar. While recording, the icon turns
   into a red dot with the time next to it: double-click it to stop, or click it and choose Stop Recording. With the
   icon there, closing the window keeps Shotter running; **Quit** in the menu ends it. GNOME shows the icon through an
@@ -94,8 +94,8 @@ To add Shotter to Activities for your user, with its icon and a desktop entry, r
 cancels what you are drawing.
 
 **Trimmer:** **Space** plays the kept part, **I** and **O** set its start and end at the playhead, **←** and **→** step
-one second (with **Shift**, a tenth), and **Home** and **End** jump to the start and end. **Ctrl+S** saves, and
-**Ctrl+U** uploads.
+one second (with **Shift**, a tenth), and **Home** and **End** jump to the start and end. **Ctrl+S** saves,
+**Ctrl+C** copies, and **Ctrl+U** uploads.
 
 ## Known limits
 
@@ -126,7 +126,7 @@ Sources/        the original macOS app (Swift), kept for reference
 
 - **Tests:** `cargo test`.
 - **Test hooks:** `SHOTTER_TEST_AREA="x,y,w,h"` completes an area selection by itself, `SHOTTER_TEST_EDITOR=snapshot,save`
-  draws sample annotations and renders the editor to a PNG, and `SHOTTER_TEST_TRIM="start,end,snapshot,save"` sets a trim range. Each one prints what
+  draws sample annotations and renders the editor to a PNG, and `SHOTTER_TEST_TRIM="start,end,snapshot,save"` (or `copy` in place of `save`) sets a trim range. Each one prints what
   it did to the terminal.
 - **App ID:** `com.digitalku.shotter`.
 - **Flatpak:** `packaging/flatpak/build-local.sh` builds the working tree and installs it from the local remote

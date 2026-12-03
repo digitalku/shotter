@@ -59,6 +59,14 @@ impl State {
     }
 }
 
+/// What comes after the kept part is saved.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Then {
+    Stop,
+    Upload,
+    Copy,
+}
+
 struct Trim {
     window: adw::ApplicationWindow,
     toasts: adw::ToastOverlay,
@@ -71,6 +79,7 @@ struct Trim {
     save: gio::SimpleAction,
     save_as: gio::SimpleAction,
     upload: gio::SimpleAction,
+    copy: gio::SimpleAction,
     source: PathBuf,
     state: RefCell<State>,
 }
@@ -80,6 +89,7 @@ pub fn open(app: &adw::Application, path: PathBuf) {
     app.set_accels_for_action("win.save", &["<Control>s"]);
     app.set_accels_for_action("win.save-as", &["<Control><Shift>s"]);
     app.set_accels_for_action("win.upload", &["<Control>u"]);
+    app.set_accels_for_action("win.copy", &["<Control>c"]);
 
     let media = gtk::MediaFile::for_filename(&path);
     let video = gtk::Picture::builder()
@@ -160,8 +170,14 @@ pub fn open(app: &adw::Application, path: PathBuf) {
         .tooltip_text("Upload and copy the link (Ctrl+U)")
         .action_name("win.upload")
         .build();
+    let copy_btn = gtk::Button::builder()
+        .label("Copy")
+        .tooltip_text("Copy the video, to paste into Files or a chat (Ctrl+C)")
+        .action_name("win.copy")
+        .build();
     header.pack_end(&save_btn);
     header.pack_end(&save_as_btn);
+    header.pack_end(&copy_btn);
     header.pack_end(&upload_btn);
 
     let view = adw::ToolbarView::new();
@@ -188,6 +204,7 @@ pub fn open(app: &adw::Application, path: PathBuf) {
         save: gio::SimpleAction::new("save", None),
         save_as: gio::SimpleAction::new("save-as", None),
         upload: gio::SimpleAction::new("upload", None),
+        copy: gio::SimpleAction::new("copy", None),
         source: path,
         state: RefCell::new(State {
             test: std::env::var("SHOTTER_TEST_TRIM").ok().filter(|s| !s.is_empty()),
@@ -228,18 +245,13 @@ impl Trim {
         add(&gio::SimpleAction::new("set-end", None), |t| t.set_end(t.media.timestamp()));
         add(&self.save, |t| {
             let out = record::unique(default_output(&t.source));
-            t.export_to(out, false);
+            t.export_to(out, Then::Stop);
         });
         add(&self.save_as, |t| t.save_as());
-        add(&self.upload, |t| {
-            if t.state.borrow().is_cut() {
-                // Uploads what is kept, after saving it like Save does.
-                let out = record::unique(default_output(&t.source));
-                t.export_to(out, true);
-            } else {
-                t.upload_file(t.source.clone());
-            }
-        });
+        // Upload and Copy take what is kept, after saving it like Save does,
+        // or the whole video when nothing is cut.
+        add(&self.upload, |t| t.kept_then(Then::Upload));
+        add(&self.copy, |t| t.kept_then(Then::Copy));
     }
 
     fn connect_media(self: &Rc<Self>) {
@@ -591,6 +603,7 @@ impl Trim {
         self.save.set_enabled(can_save);
         self.save_as.set_enabled(can_save);
         self.upload.set_enabled(st.duration > 0 && st.export.is_none() && !st.uploading);
+        self.copy.set_enabled(st.duration > 0 && st.export.is_none());
         drop(st);
         self.refresh_position();
     }
@@ -620,12 +633,34 @@ impl Trim {
             if path.extension().is_none() {
                 path.set_extension("mp4");
             }
-            t.export_to(path, false);
+            t.export_to(path, Then::Stop);
         });
     }
 
-    /// Save the kept part to `out`, then upload it if `upload`.
-    fn export_to(self: &Rc<Self>, out: PathBuf, upload: bool) {
+    /// The kept part, saved first when something is cut, or the video itself.
+    fn kept_then(self: &Rc<Self>, then: Then) {
+        if self.state.borrow().is_cut() {
+            let out = record::unique(default_output(&self.source));
+            self.export_to(out, then);
+        } else {
+            self.after_export(self.source.clone(), then);
+        }
+    }
+
+    fn after_export(self: &Rc<Self>, path: PathBuf, then: Then) {
+        match then {
+            Then::Stop => {}
+            Then::Upload => self.upload_file(path),
+            Then::Copy => {
+                self.media.pause();
+                crate::clipboard::copy_file(&self.window, &path);
+                self.toast("Copied the video, ready to paste");
+            }
+        }
+    }
+
+    /// Save the kept part to `out`, then do `then` with it.
+    fn export_to(self: &Rc<Self>, out: PathBuf, then: Then) {
         let (start, end) = {
             let st = self.state.borrow();
             if !st.is_cut() || st.export.is_some() {
@@ -709,10 +744,10 @@ impl Trim {
                 let _ = gio::AppInfo::launch_default_for_uri(&uri, None::<&gio::AppLaunchContext>);
             });
             t.toasts.add_toast(toast);
-            if upload {
-                t.upload_file(out);
-            } else if std::env::var("SHOTTER_TEST_TRIM").is_ok_and(|s| s.contains("save")) {
+            if then == Then::Stop && std::env::var("SHOTTER_TEST_TRIM").is_ok_and(|s| s.contains("save")) {
                 t.window.close();
+            } else {
+                t.after_export(out, then);
             }
         });
     }
@@ -733,16 +768,17 @@ impl Trim {
 
     // ----- development -------------------------------------------------
 
-    /// `SHOTTER_TEST_TRIM="start,end[,snapshot][,save]"` (seconds) sets the
-    /// kept part once the video is loaded. `snapshot` renders the window to
-    /// a PNG in the temp folder; `save` saves and closes afterwards.
+    /// `SHOTTER_TEST_TRIM="start,end[,snapshot][,save|copy]"` (seconds) sets
+    /// the kept part once the video is loaded. `snapshot` renders the window
+    /// to a PNG in the temp folder; `save` saves and closes afterwards, and
+    /// `copy` copies the kept part as Copy does.
     fn test_hook(self: &Rc<Self>, spec: &str) {
         let nums: Vec<f64> = spec.split(',').filter_map(|p| p.trim().parse().ok()).collect();
         let [start, end] = nums[..] else {
             eprintln!("shotter: SHOTTER_TEST_TRIM must start with start,end");
             return;
         };
-        let (snapshot, save) = (spec.contains("snapshot"), spec.contains("save"));
+        let (snapshot, save, copy) = (spec.contains("snapshot"), spec.contains("save"), spec.contains("copy"));
         let w = weak(self);
         glib::timeout_add_local_once(Duration::from_millis(600), move || {
             let Some(t) = w.upgrade() else { return };
@@ -761,6 +797,8 @@ impl Trim {
                 }
                 if save {
                     t.save.activate(None);
+                } else if copy {
+                    t.copy.activate(None);
                 }
             });
         });

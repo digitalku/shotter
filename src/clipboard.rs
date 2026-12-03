@@ -19,6 +19,28 @@ pub fn copy_text(window: &impl IsA<gtk::Window>, text: &str) {
     copy(window, glib::Bytes::from(text.as_bytes()), None, move |c| c.set_text(&owned));
 }
 
+/// Copy a file, as Files does: pasted into Files it is copied there, and
+/// pasted into a chat or a browser it is attached. GTK offers it as
+/// `text/uri-list` and through the file transfer portal, for sandboxed apps;
+/// `x-special/gnome-copied-files` is what Files itself looks for.
+///
+/// Only GTK's clipboard serves several types at once, so `wl-copy` is not
+/// used. That takes a click or key press in `window` just before, which the
+/// trimmer's Copy is, and the clipboard is served for as long as Shotter runs.
+pub fn copy_file(window: &impl IsA<gtk::Window>, path: &std::path::Path) {
+    let file = gio::File::for_path(path);
+    let files = format!("copy\n{}", file.uri());
+    let provider = gdk::ContentProvider::new_union(&[
+        gdk::ContentProvider::for_value(&gdk::FileList::from_array(&[file]).to_value()),
+        gdk::ContentProvider::for_bytes("x-special/gnome-copied-files", &glib::Bytes::from_owned(files.into_bytes())),
+    ]);
+    copy_with_gtk(window.as_ref(), move |c| {
+        if let Err(e) = c.set_content(Some(&provider)) {
+            eprintln!("shotter: could not copy the file: {e}");
+        }
+    });
+}
+
 /// `wl-copy` first, `set` on GTK's clipboard when it is missing or fails.
 fn copy(
     window: &impl IsA<gtk::Window>,
