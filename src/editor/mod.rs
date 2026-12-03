@@ -3,6 +3,8 @@
 mod doc;
 mod render;
 
+pub(crate) use doc::Doc;
+
 use std::{
     cell::RefCell,
     path::PathBuf,
@@ -12,8 +14,8 @@ use std::{
 use adw::prelude::*;
 use gtk::{cairo, gdk, gio, glib};
 
-use crate::{clipboard, settings};
-use doc::{Annotation, Doc, History, Point, Rect, Rgba, Shape};
+use crate::{clipboard, history, settings};
+use doc::{Annotation, History, Point, Rect, Rgba, Shape};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tool {
@@ -147,6 +149,11 @@ struct State {
     force_close: bool,
     /// Show the image at 100% (scrolling if needed) instead of fitting it.
     actual_size: bool,
+    /// Where this capture is kept in History, with the path and document
+    /// last written there, and the document its preview shows.
+    entry: Option<history::Entry>,
+    kept: (PathBuf, Doc),
+    previewed: Doc,
 }
 
 impl State {
@@ -237,9 +244,48 @@ impl Style {
     }
 }
 
+thread_local! {
+    /// Editors open on a History entry, so opening it again brings its
+    /// editor forward instead of a second one. An editor leaves the list as
+    /// its window closes: showing a closed window again would bring back one
+    /// that cannot close.
+    static OPEN_ENTRIES: RefCell<Vec<(PathBuf, glib::WeakRef<adw::ApplicationWindow>)>> = const { RefCell::new(Vec::new()) };
+}
+
 /// Open an editor for a capture that is already saved at `path`.
-/// Save overwrites that file; Save As writes elsewhere.
-pub fn open(app: &adw::Application, path: PathBuf, texture: &gdk::Texture) {
+/// Save overwrites that file; Save As writes elsewhere. With `entry`, the
+/// annotations are kept in History as they change.
+pub fn open(app: &adw::Application, path: PathBuf, texture: &gdk::Texture, entry: Option<history::Entry>) {
+    open_with(app, path, texture, Doc::default(), entry);
+}
+
+/// Open a History entry with its annotations editable again.
+pub fn open_entry(app: &adw::Application, entry: history::Entry) {
+    let open = OPEN_ENTRIES.with_borrow(|open| {
+        open.iter()
+            .find(|(dir, _)| dir == entry.dir())
+            .and_then(|(_, w)| w.upgrade())
+            .filter(|w| w.application().is_some())
+    });
+    if let Some(window) = open {
+        window.present();
+        return;
+    }
+    let Some((path, doc)) = entry.load() else { return };
+    match crate::capture::load(&entry.original()) {
+        Ok(texture) => open_with(app, path, &texture, doc, Some(entry)),
+        Err(e) => eprintln!("shotter: {e}"),
+    }
+}
+
+/// A History entry's picture with its annotations, as Save would write it.
+pub fn render_entry(entry: &history::Entry) -> Option<gdk::Texture> {
+    let (_, doc) = entry.load()?;
+    let texture = crate::capture::load(&entry.original()).ok()?;
+    Some(render::export(&render::texture_to_surface(&texture), &doc))
+}
+
+fn open_with(app: &adw::Application, path: PathBuf, texture: &gdk::Texture, doc: Doc, in_history: Option<history::Entry>) {
     install_css();
     set_accels(app);
 
@@ -264,20 +310,15 @@ pub fn open(app: &adw::Application, path: PathBuf, texture: &gdk::Texture) {
     let redo_btn = icon_button("edit-redo-symbolic", "Redo (Ctrl+Shift+Z)", "win.redo");
     header.pack_start(&undo_btn);
     header.pack_start(&redo_btn);
-    let save_btn = gtk::Button::builder()
-        .label("Save")
-        .tooltip_text("Save over the capture (Ctrl+S)")
-        .action_name("win.save")
-        .css_classes(["suggested-action"])
-        .build();
+    // No Save button: closing saves (see `connect_close`), and Copy closes.
     let copy_btn = gtk::Button::builder()
         .label("Copy")
-        .tooltip_text("Copy to clipboard (Ctrl+C)")
+        .tooltip_text("Copy to the clipboard and close (Ctrl+C)")
         .action_name("win.copy")
+        .css_classes(["suggested-action"])
         .build();
     let save_as_btn = icon_button("com.digitalku.shotter.save-as-symbolic", "Save As… (Ctrl+Shift+S)", "win.save-as");
     let upload_btn = icon_button("com.digitalku.shotter.upload-symbolic", "Upload and copy the link (Ctrl+U)", "win.upload");
-    header.pack_end(&save_btn);
     header.pack_end(&copy_btn);
     header.pack_end(&save_as_btn);
     header.pack_end(&upload_btn);
@@ -311,8 +352,8 @@ pub fn open(app: &adw::Application, path: PathBuf, texture: &gdk::Texture) {
         state: RefCell::new(State {
             base,
             full,
-            doc: Doc::default(),
-            saved: Doc::default(),
+            doc: doc.clone(),
+            saved: doc.clone(),
             history: History::new(),
             tool: style.tool,
             color: COLORS[style.color].1,
@@ -325,9 +366,12 @@ pub fn open(app: &adw::Application, path: PathBuf, texture: &gdk::Texture) {
             editing_text: None,
             text_anchor: Point::new(0.0, 0.0),
             view: View { scale: 1.0, ox: 0.0, oy: 0.0 },
+            kept: (path.clone(), doc.clone()),
+            previewed: doc,
             path,
             force_close: false,
             actual_size: false,
+            entry: in_history.clone(),
         }),
         window: window.clone(),
         canvas: canvas.clone(),
@@ -342,9 +386,9 @@ pub fn open(app: &adw::Application, path: PathBuf, texture: &gdk::Texture) {
     });
 
     // Callbacks only hold weak references, so the window owns the editor:
-    // it lives until the window is destroyed.
-    let keep = RefCell::new(Some(ed.clone()));
-    window.connect_destroy(move |_| drop(keep.take()));
+    // it lives until the window closes.
+    let keep = ed.clone();
+    crate::on_closed(&window, move || drop(keep));
 
     ed.connect_actions();
     ed.connect_toolbar(&tool_bar);
@@ -360,6 +404,11 @@ pub fn open(app: &adw::Application, path: PathBuf, texture: &gdk::Texture) {
         ed.test_hook(&spec);
     }
 
+    if let Some(kept) = in_history {
+        let dir = kept.dir().to_path_buf();
+        OPEN_ENTRIES.with_borrow_mut(|open| open.push((dir.clone(), window.downgrade())));
+        crate::on_closed(&window, move || OPEN_ENTRIES.with_borrow_mut(|open| open.retain(|(d, _)| *d != dir)));
+    }
     crate::add_document(app, &window);
     window.present();
     canvas.grab_focus();
@@ -545,17 +594,26 @@ impl Editor {
         self.window.add_controller(keys);
     }
 
+    /// A capture in History saves itself on closing: History keeps the
+    /// original, so writing the annotations into the saved file loses nothing.
+    /// A picture opened from a file has no such copy, so closing asks first.
     fn connect_close(self: &Rc<Self>) {
         let w = weak(self);
         self.window.connect_close_request(move |_| {
             let Some(ed) = w.upgrade() else { return glib::Propagation::Proceed };
             let st = ed.state.borrow();
-            if st.force_close || st.doc == st.saved {
-                return glib::Propagation::Proceed;
-            }
+            let (unsaved, in_history, forced) = (st.doc != st.saved, st.entry.is_some(), st.force_close);
             drop(st);
-            glib::spawn_future_local(async move { ed.confirm_close().await });
-            glib::Propagation::Stop
+            if unsaved && !in_history && !forced {
+                glib::spawn_future_local(async move { ed.confirm_close().await });
+                return glib::Propagation::Stop;
+            }
+            if unsaved && in_history {
+                // Kept in History even if the file can't be written.
+                ed.save();
+            }
+            ed.remember(true);
+            glib::Propagation::Proceed
         });
     }
 
@@ -830,6 +888,22 @@ impl Editor {
 
     fn sync(&self) {
         self.sync_with(&self.state.borrow());
+        self.remember(false);
+    }
+
+    /// Keep the annotations in History as they are now, and redraw its
+    /// preview too if `preview` (on closing).
+    fn remember(&self, preview: bool) {
+        let mut st = self.state.borrow_mut();
+        let Some(entry) = st.entry.clone() else { return };
+        if st.kept.0 != st.path || st.kept.1 != st.doc {
+            entry.save_doc(&st.path, &st.doc);
+            st.kept = (st.path.clone(), st.doc.clone());
+        }
+        if preview && st.previewed != st.doc {
+            entry.save_preview(&render::export(&st.base, &st.doc));
+            st.previewed = st.doc.clone();
+        }
     }
 
     fn sync_with(&self, st: &State) {
@@ -858,9 +932,10 @@ impl Editor {
         render::export(&st.base, &st.doc)
     }
 
+    /// Copy the picture as it looks now, then close, which saves it.
     fn copy(&self) {
         clipboard::copy_texture(&self.window, &self.rendered());
-        self.toast("Copied to clipboard".into());
+        self.window.close();
     }
 
     /// Upload the picture as it looks now, annotations included, without
@@ -928,7 +1003,7 @@ impl Editor {
     async fn confirm_close(&self) {
         let dialog = adw::AlertDialog::new(
             Some("Save changes?"),
-            Some("Your annotations are not saved yet. The capture file still holds the original."),
+            Some("Your annotations are not saved yet. The file still holds the original."),
         );
         dialog.add_responses(&[("cancel", "Cancel"), ("discard", "Discard"), ("save", "Save")]);
         dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
@@ -1003,9 +1078,12 @@ impl Editor {
 
     /// Development hook: `SHOTTER_TEST_EDITOR` draws a fixed set of
     /// annotations and a crop. Add `snapshot` to render the editor
-    /// to a PNG in the temp folder, and `save` to export and close afterwards.
+    /// to a PNG in the temp folder, `save` to export and close afterwards,
+    /// `close` to just close (as the window's close button does), or `copy`
+    /// to press Copy.
     fn test_hook(self: &Rc<Self>, spec: &str) {
         let save = spec.contains("save");
+        let (close, copy) = (spec.contains("close"), spec.contains("copy"));
         let snapshot = spec.contains("snapshot");
         let w = weak(self);
         glib::timeout_add_local_once(std::time::Duration::from_millis(800), move || {
@@ -1050,6 +1128,14 @@ impl Editor {
                         && ed.save()
                     {
                         ed.window.close();
+                    }
+                });
+            } else if close || copy {
+                let w = weak(&ed);
+                glib::timeout_add_local_once(std::time::Duration::from_millis(1500), move || {
+                    if let Some(ed) = w.upgrade() {
+                        eprintln!("shotter: editor test presses {}", if copy { "Copy" } else { "close" });
+                        if copy { ed.copy() } else { ed.window.close() }
                     }
                 });
             }

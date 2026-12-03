@@ -24,7 +24,14 @@ Wayland without extra permissions.
   `~/Pictures/Screenshots`.
 - **Editor:** crop, arrow, rectangle, text, pen, highlighter, and pixelate, in seven colours and twelve sizes. The
   tool, colour, and size you used last are there again next time. Select and move what you drew, undo and redo, and
-  view at 100% for a pixel-exact look. Save over the capture, save as a new file, or copy.
+  view at 100% for a pixel-exact look. Closing the editor saves the capture with its annotations, and **Copy** copies
+  it and closes. **Save As** writes a separate file. A picture opened from a file isn't saved over without asking.
+- **History:** every screenshot of the last seven days, in a window of its own (the clock button in the panel, or
+  History in the top-bar menu). Click one, or its edit button, to open it in the editor again, with its annotations
+  still there as annotations: move them, restyle them, delete them, or add more, and save again. The buttons under
+  each one also copy it, upload it, or remove it from History. History keeps the capture as it was
+  taken, so nothing drawn is ever burned in for good. Older screenshots leave History by themselves; the saved files
+  in `~/Pictures/Screenshots` stay.
 - **Screen recording:** a monitor or window through GNOME's sharing dialog, or a selected area of the screen. Audio
   can be off, system audio, the microphone, or both mixed together. Recordings are H.264 and AAC in MP4, saved to
   `~/Videos/Screencasts`.
@@ -83,7 +90,7 @@ To add Shotter to Activities for your user, with its icon and a desktop entry, r
 |---|---|---|---|---|
 | Select | V | | Undo | Ctrl+Z |
 | Crop | C | | Redo | Ctrl+Shift+Z |
-| Arrow | A | | Copy | Ctrl+C |
+| Arrow | A | | Copy and close | Ctrl+C |
 | Rectangle | R | | Save | Ctrl+S |
 | Text | T | | Save As | Ctrl+Shift+S |
 | Pen | P | | View at 100% | Ctrl+1 |
@@ -113,7 +120,8 @@ src/
   capture.rs    portal screenshots, cropping, saving
   area.rs       frozen-screen area selection
   clipboard.rs  copying images (wl-copy, with GTK as a fallback)
-  editor/       annotation editor: document and history, rendering, window
+  editor/       annotation editor: document and undo history, rendering, window
+  history.rs    History: the last seven days of screenshots, kept editable
   record.rs     screencast portal, GStreamer pipeline, audio, MP4 output
   trim.rs       trimmer window and ffmpeg export
   upload.rs     uploading to Catbox or Litterbox
@@ -126,8 +134,11 @@ Sources/        the original macOS app (Swift), kept for reference
 
 - **Tests:** `cargo test`.
 - **Test hooks:** `SHOTTER_TEST_AREA="x,y,w,h"` completes an area selection by itself, `SHOTTER_TEST_EDITOR=snapshot,save`
-  draws sample annotations and renders the editor to a PNG, and `SHOTTER_TEST_TRIM="start,end,snapshot,save"` (or `copy` in place of `save`) sets a trim range. Each one prints what
-  it did to the terminal.
+  draws sample annotations and renders the editor to a PNG, `SHOTTER_TEST_TRIM="start,end,snapshot,save"` (or `copy`
+  in place of `save`) sets a trim range, and `SHOTTER_TEST_HISTORY=snapshot,open` shows History and opens its newest
+  screenshot (`reopen` opens and closes it twice). Each one prints what it did to the terminal.
+- **Headless:** `scripts/headless.sh SHOTTER_TEST_HISTORY=snapshot` runs Shotter in a headless GNOME Shell with its
+  own folders, so the test hooks never touch your desktop. Its header explains the rest.
 - **App ID:** `com.digitalku.shotter`.
 - **Flatpak:** `packaging/flatpak/build-local.sh` builds the working tree and installs it from the local remote
   `shotter-local`. `packaging/flatpak/build-release.sh` builds a tagged release for the Digitalku remote, whose

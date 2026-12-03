@@ -1,8 +1,13 @@
 //! The editable document: annotations kept as objects (so they can still be
 //! moved or deleted), an optional crop, and snapshot-based undo/redo.
 //! All coordinates are image pixels of the original capture.
+//!
+//! A `Doc` serializes to JSON, which is how History keeps a capture's
+//! annotations editable (see `crate::history`).
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Point {
     pub x: f64,
     pub y: f64,
@@ -14,7 +19,7 @@ impl Point {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Rect {
     pub x: f64,
     pub y: f64,
@@ -44,7 +49,7 @@ impl Rect {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Rgba {
     pub r: f64,
     pub g: f64,
@@ -68,7 +73,8 @@ impl Rgba {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Shape {
     Arrow { from: Point, to: Point },
     Rect { rect: Rect },
@@ -78,7 +84,7 @@ pub enum Shape {
     Pixelate { rect: Rect },
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Annotation {
     pub shape: Shape,
     pub color: Rgba,
@@ -174,7 +180,7 @@ fn polyline_dist(p: Point, pts: &[Point]) -> f64 {
 }
 
 /// Everything undo/redo restores.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Doc {
     pub shapes: Vec<Annotation>,
     pub crop: Option<Rect>,

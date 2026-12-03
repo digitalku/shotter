@@ -2,6 +2,7 @@ mod area;
 mod capture;
 mod clipboard;
 mod editor;
+mod history;
 mod record;
 mod settings;
 mod tray;
@@ -31,6 +32,7 @@ fn main() -> glib::ExitCode {
     app.connect_startup(|app| {
         setup_icons();
         tray::start(app);
+        history::prune();
     });
     app.connect_activate(build_window);
     // `shotter video.mp4` opens the trimmer, `shotter image.png` the editor.
@@ -39,7 +41,7 @@ fn main() -> glib::ExitCode {
             let (mime, _) = gio::content_type_guess(Some(&path), None);
             if mime.starts_with("image/") {
                 match capture::load(&path) {
-                    Ok(texture) => editor::open(app, path, &texture),
+                    Ok(texture) => editor::open(app, path, &texture, None),
                     Err(e) => eprintln!("shotter: {e}"),
                 }
             } else {
@@ -98,6 +100,23 @@ fn return_after_documents(app: &adw::Application) {
             // running with nothing on screen.
             panel.minimize();
             panel.set_visible(true);
+        }
+    });
+}
+
+/// Run `f` once `window` has closed for good, to let go of what the window
+/// owns. Not on `destroy`: GTK 4 emits it only once nothing references the
+/// window any more, and the editor, trimmer and History each hold their
+/// window while their window holds them, so it would never come. A closed
+/// window is unrealized after leaving the application; a hidden one keeps
+/// its application.
+pub(crate) fn on_closed(window: &impl IsA<gtk::Window>, f: impl FnOnce() + 'static) {
+    let f = RefCell::new(Some(f));
+    window.as_ref().connect_unrealize(move |w| {
+        if w.application().is_none()
+            && let Some(f) = f.take()
+        {
+            f();
         }
     });
 }
@@ -232,6 +251,13 @@ fn build_window(app: &adw::Application) {
             .action_name("app.trim")
             .build(),
     );
+    header.pack_end(
+        &gtk::Button::builder()
+            .icon_name("document-open-recent-symbolic")
+            .tooltip_text("History: screenshots of the last 7 days, still editable")
+            .action_name("app.history")
+            .build(),
+    );
     let view = adw::ToolbarView::new();
     view.add_top_bar(&header);
     view.set_content(Some(&toasts));
@@ -288,6 +314,11 @@ fn build_window(app: &adw::Application) {
     });
     app.add_action(&record_area);
 
+    let history_action = gio::SimpleAction::new("history", None);
+    let app_c = app.clone();
+    history_action.connect_activate(move |_, _| history::show(&app_c));
+    app.add_action(&history_action);
+
     let trim_action = gio::SimpleAction::new("trim", None);
     let (window_c, app_c) = (window.clone(), app.clone());
     trim_action.connect_activate(move |_, _| {
@@ -323,6 +354,9 @@ fn build_window(app: &adw::Application) {
     window.set_hide_on_close(tray::active());
     return_after_documents(app);
     window.present();
+    if let Some(spec) = std::env::var("SHOTTER_TEST_HISTORY").ok().filter(|s| !s.is_empty()) {
+        history::test_hook(app, &spec);
+    }
 }
 
 async fn run_capture(mode: capture::Mode, app: &adw::Application, ui: &Ui) {
@@ -377,7 +411,9 @@ async fn run_capture(mode: capture::Mode, app: &adw::Application, ui: &Ui) {
             });
             ui.toasts.add_toast(toast);
             // Straight into the editor; the original is already saved and copied.
-            editor::open(app, shot.path, &shot.texture);
+            // Kept in History too, where its annotations stay editable.
+            let entry = history::add(&shot.path, &shot.texture).map_err(|e| eprintln!("shotter: {e}")).ok();
+            editor::open(app, shot.path, &shot.texture, entry);
         }
         Err(msg) => {
             eprintln!("shotter: {msg}");

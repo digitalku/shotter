@@ -10,4 +10,6 @@ futures-channel = "0.3.34"
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 gtk = { version = "0.11.5", package = "gtk4", features = ["v4_14"] }
 ksni = { version = "0.3.8", default-features = false, features = ["async-io", "ayatana"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
 ureq = "3.5.2"

@@ -125,6 +125,7 @@ impl ksni::Tray for Tray {
             item("Record Screen…", true, || Command::Action("record")),
             item("Record Area…", true, || Command::Action("record-area")),
             item("Trim Video…", true, || Command::Action("trim")),
+            item("History", true, || Command::Action("history")),
             MenuItem::Separator,
             item("Show Shotter", true, || Command::Show),
             item("Quit", true, || Command::Quit),

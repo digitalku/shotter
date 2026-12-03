@@ -213,8 +213,8 @@ pub fn open(app: &adw::Application, path: PathBuf) {
     });
 
     // The window owns the trimmer; everything else holds a weak reference.
-    let keep = RefCell::new(Some(trim.clone()));
-    window.connect_destroy(move |_| drop(keep.take()));
+    let keep = trim.clone();
+    crate::on_closed(&window, move || drop(keep));
 
     trim.connect_actions();
     trim.connect_media();

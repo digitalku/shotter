@@ -28,8 +28,12 @@ and the Flatpak scripts are there, and are not repeated here.
   run them.
 - **Don't touch the owner's screen unasked.** A screenshot, an area selection
   or a recording opens portal dialogs or freezes the display. Ask before
-  running anything that captures, and prefer the test hooks and offscreen
-  snapshots.
+  running anything that captures. Run the test hooks in
+  `scripts/headless.sh`, a headless GNOME Shell, and look at their snapshots.
+- **History's files must stay readable.** `item.json` holds the editor's
+  `Doc` (`src/editor/doc.rs`) through serde. A field added to `Doc`,
+  `Annotation` or `Shape` needs `#[serde(default)]`, and nothing may be
+  renamed or removed, or a week of screenshots stops opening.
 
 ## Build and test
 
@@ -44,7 +48,19 @@ and size. One test, `record::tests::print_pipeline`, is `#[ignore]`d: it only
 prints the GStreamer pipeline.
 
 `cargo run` starts the app; `cargo run -- picture.png` opens the editor and
-`cargo run -- video.mp4` the trimmer.
+`cargo run -- video.mp4` the trimmer. A running Shotter, the Flatpak's
+included, takes these over, since the app ID is the same: quit it first.
+
+To see a window without touching the desktop, build and run a test hook in a
+headless GNOME Shell, then read the PNG it names:
+
+```bash
+cargo build && scripts/headless.sh SHOTTER_TEST_HISTORY=snapshot,open
+```
+
+It keeps its config and data in `$TMPDIR/shotter-headless` between runs.
+The headless shell has no keyboard, so clipboard copies can't be tried there;
+ask the owner to try those.
 
 ## How it works
 
@@ -59,6 +75,23 @@ prints the GStreamer pipeline.
   Flatpak manifest only builds wl-clipboard.
 - **The top-bar icon is a StatusNotifierItem** (ksni), shown by GNOME's
   AppIndicator extension.
+- **History** (`src/history.rs`) keeps each screenshot in
+  `~/.local/share/shotter/history/<date>/`: `original.png` as captured,
+  `item.json` with the saved file's path and the annotations, and
+  `preview.png`. The editor writes `item.json` as the annotations change and
+  the preview when it closes. Because History keeps the original, closing an
+  editor on a capture saves into its file without asking, and the editor has
+  no Save button; an image opened from a file still asks. Entries older than seven days are deleted at
+  start-up.
+- **Windows own their state through `crate::on_closed`**, never through a
+  `destroy` handler. The editor, trimmer and History hold their window and
+  their window holds them, so GTK 4 never emits `destroy` and both would
+  leak; worse, a weak reference to such a window still upgrades after it
+  closed, and presenting it shows a window that cannot be closed.
+- **Clipboard:** images and links go through `wl-copy`, which works while no
+  Shotter window has focus. A video is copied as a file through GTK's
+  clipboard, which can offer several types but needs a click in the window
+  just before (`src/clipboard.rs`).
 - **Wayland limits, accepted:** no border around a recorded area (no overlay
   windows), no keystroke overlay, no always-on-top pins. Global shortcuts are
   still to come.
