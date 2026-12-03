@@ -8,7 +8,11 @@ mod tray;
 mod trim;
 mod upload;
 
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
 
 use adw::prelude::*;
 use gtk::{gio, glib};
@@ -57,11 +61,24 @@ fn setup_icons() {
     gtk::Window::set_default_icon_name(APP_ID);
 }
 
+thread_local! {
+    /// Whether the panel comes back when the last editor or trimmer closes.
+    static PANEL_RETURNS: Cell<bool> = const { Cell::new(false) };
+}
+
 /// One window at a time: the panel steps aside while an editor or trimmer is
-/// open, and comes back when the last of them closes.
+/// open. It comes back when the last of them closes only if it was in use
+/// when the first one opened, as with Trim Video…. A capture or a recording
+/// has put it away already, and it stays away: hidden with the top-bar icon,
+/// minimized without one.
 pub(crate) fn add_document(app: &adw::Application, window: &impl IsA<gtk::Window>) {
-    window.as_ref().set_widget_name(DOCUMENT);
+    let window = window.as_ref();
+    let first = !app.windows().iter().any(|w| w != window && w.widget_name() == DOCUMENT);
+    window.set_widget_name(DOCUMENT);
     if let Some(panel) = panel(app) {
+        if first {
+            PANEL_RETURNS.set(panel.is_visible());
+        }
         panel.set_visible(false);
     }
 }
@@ -70,11 +87,17 @@ pub(crate) fn add_document(app: &adw::Application, window: &impl IsA<gtk::Window
 fn return_after_documents(app: &adw::Application) {
     app.connect_window_removed(|app, closed| {
         let others = app.windows().iter().any(|w| w != closed && w.widget_name() == DOCUMENT);
-        if closed.widget_name() == DOCUMENT
-            && !others
-            && let Some(panel) = panel(app)
-        {
+        if closed.widget_name() != DOCUMENT || others {
+            return;
+        }
+        let Some(panel) = panel(app) else { return };
+        if PANEL_RETURNS.get() {
             panel.present();
+        } else if !tray::active() {
+            // Without the top-bar icon, a hidden panel would leave Shotter
+            // running with nothing on screen.
+            panel.minimize();
+            panel.set_visible(true);
         }
     });
 }
@@ -466,6 +489,9 @@ async fn stop_recording(ui: &Ui) {
             });
             ui.toasts.add_toast(toast);
             // Straight into the trimmer, as screenshots go into the editor.
+            // Without the top-bar icon the panel waited minimized; hidden
+            // first, it counts as put away and stays so after the trimmer.
+            ui.window.set_visible(false);
             if let Some(app) = ui.window.application().and_downcast::<adw::Application>() {
                 trim::open(&app, path);
             }
