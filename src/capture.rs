@@ -74,7 +74,10 @@ pub async fn portal_file(interactive: bool, parent: Option<&impl IsA<gtk::Native
         // GNOME answers Esc in its screenshot UI with "other" rather than
         // "cancelled", so any non-success response counts as backing out.
         .map_err(|e| match e {
-            ashpd::Error::Response(_) => Failure::Cancelled,
+            ashpd::Error::Response(r) => {
+                eprintln!("shotter: the screenshot portal answered {r:?}");
+                Failure::Cancelled
+            }
             e => Failure::Error(format!("Screenshot portal failed: {e}")),
         })?;
 

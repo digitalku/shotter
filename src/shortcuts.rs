@@ -21,7 +21,7 @@ use ashpd::{
     },
 };
 use futures_util::StreamExt;
-use gtk::glib;
+use gtk::{gio, glib};
 
 use crate::{capture::Failure, settings};
 
@@ -39,7 +39,7 @@ pub const SHORTCUTS: [(&str, &str, &str); 5] = [
 struct Bound {
     proxy: GlobalShortcuts,
     session: Session<GlobalShortcuts>,
-    /// Action name → keys as GNOME describes them ("Ctrl+Shift+3").
+    /// Action name → keys as GNOME describes them ("Press <Shift><Control>3").
     triggers: RefCell<Vec<(String, String)>>,
     listener: glib::JoinHandle<()>,
 }
@@ -160,35 +160,65 @@ pub async fn disable() {
     drop(bound);
 }
 
-/// GNOME's dialog for changing the keys (portal version 2 and up).
+/// Somewhere to change the keys: the portal's own dialog (version 2 and up),
+/// or else GNOME Settings, whose page for Shotter lists its global shortcuts.
 async fn configure(parent: &impl IsA<gtk::Native>) -> Result<(), String> {
     let Some(bound) = BOUND.with(|b| b.borrow().clone()) else {
         return Err("Turn the shortcuts on first".into());
     };
-    if bound.proxy.version() < 2 {
-        return Err("This desktop can't change the keys from here. Turn the shortcuts off and on again to choose new ones.".into());
+    if bound.proxy.version() >= 2 {
+        let identifier = WindowIdentifier::from_native(parent).await;
+        return bound
+            .proxy
+            .configure_shortcuts(&bound.session, identifier.as_ref(), Default::default())
+            .await
+            .map_err(|e| format!("Could not open the shortcut settings: {e}"));
     }
-    let identifier = WindowIdentifier::from_native(parent).await;
-    bound
-        .proxy
-        .configure_shortcuts(&bound.session, identifier.as_ref(), Default::default())
-        .await
-        .map_err(|e| format!("Could not open the shortcut settings: {e}"))
+    const WHERE: &str = "Change the keys in Settings, under Apps, Shotter, Global Shortcuts";
+    // A Flatpak can't start Settings; a build run from the host can.
+    if ashpd::is_sandboxed() {
+        return Err(WHERE.into());
+    }
+    gio::Subprocess::newv(
+        &["gnome-control-center".as_ref(), "applications".as_ref(), crate::APP_ID.as_ref()],
+        gio::SubprocessFlags::NONE,
+    )
+    .map(|_| ())
+    .map_err(|_| WHERE.into())
 }
 
-/// "CTRL+SHIFT+3" as GNOME writes keys: "Ctrl+Shift+3".
-fn describe(trigger: &str) -> String {
-    trigger
-        .split('+')
-        .map(|part| match part {
-            "CTRL" => "Ctrl".to_owned(),
-            "SHIFT" => "Shift".to_owned(),
-            "ALT" => "Alt".to_owned(),
-            "LOGO" => "Super".to_owned(),
-            other => other.to_owned(),
+/// The keys in GNOME's description of a trigger ("Press <Shift><Control>3"),
+/// as an accelerator: "<Shift><Control>3".
+fn accel_of(description: &str) -> &str {
+    match description.find('<') {
+        Some(i) => description[i..].trim(),
+        None => description.split_whitespace().last().unwrap_or(""),
+    }
+}
+
+/// "CTRL+SHIFT+3", as the portal is asked, as an accelerator: "<Control><Shift>3".
+fn accel_from_trigger(trigger: &str) -> String {
+    let mut parts: Vec<&str> = trigger.split('+').collect();
+    let key = parts.pop().unwrap_or("");
+    let mods: String = parts
+        .iter()
+        .map(|m| match *m {
+            "CTRL" => "<Control>",
+            "SHIFT" => "<Shift>",
+            "ALT" => "<Alt>",
+            "LOGO" => "<Super>",
+            _ => "",
         })
-        .collect::<Vec<_>>()
-        .join("+")
+        .collect();
+    format!("{mods}{key}")
+}
+
+/// An accelerator as GTK shows keys ("Shift+Ctrl+3"), or as it came.
+fn label_for(accel: &str) -> String {
+    match gtk::accelerator_parse(accel) {
+        Some((key, mods)) => gtk::accelerator_get_label(key, mods).to_string(),
+        None => accel.to_owned(),
+    }
 }
 
 /// The Keyboard Shortcuts dialog: a switch for the global shortcuts, the
@@ -200,7 +230,8 @@ pub fn show_dialog(app: &adw::Application, parent: &impl IsA<gtk::Widget>) {
         .title("Global Shortcuts")
         .description(
             "Capture and record from any app while Shotter runs, even with only its top-bar icon \
-             left. GNOME asks you to confirm or change the keys when they are turned on.",
+             left. GNOME asks you to confirm or change the keys when they are turned on, and \
+             Settings changes them later, under Apps.",
         )
         .build();
     let switch = adw::SwitchRow::builder().title("Use Global Shortcuts").active(enabled()).build();
@@ -211,7 +242,7 @@ pub fn show_dialog(app: &adw::Application, parent: &impl IsA<gtk::Widget>) {
         .label("Change…")
         .valign(gtk::Align::Center)
         .css_classes(["flat"])
-        .tooltip_text("Choose other keys in GNOME's shortcut settings")
+        .tooltip_text("Choose other keys in GNOME's settings")
         .build();
     keys.set_header_suffix(Some(&change));
     let rows: Vec<(&str, &str, gtk::Label)> = SHORTCUTS
@@ -233,10 +264,10 @@ pub fn show_dialog(app: &adw::Application, parent: &impl IsA<gtk::Widget>) {
             for (id, wanted, label) in rows.iter() {
                 // While off, the keys GNOME will be asked for.
                 let keys = match triggers.iter().find(|(t, _)| t == id) {
-                    Some((_, k)) if !k.is_empty() => k.clone(),
+                    Some((_, k)) if !k.is_empty() => label_for(accel_of(k)),
                     Some(_) => "Not set".into(),
                     None if on => "Not set".into(),
-                    None => describe(wanted),
+                    None => label_for(&accel_from_trigger(wanted)),
                 };
                 label.set_label(&keys);
             }
@@ -336,12 +367,18 @@ pub fn test_hook(app: &adw::Application, window: &adw::ApplicationWindow) {
 
 #[cfg(test)]
 mod tests {
-    use super::{SHORTCUTS, describe};
+    use super::{SHORTCUTS, accel_from_trigger, accel_of};
 
     #[test]
-    fn keys_read_as_gnome_writes_them() {
-        assert_eq!(describe("CTRL+SHIFT+3"), "Ctrl+Shift+3");
-        assert_eq!(describe("LOGO+ALT+s"), "Super+Alt+s");
+    fn keys_come_out_of_gnomes_description() {
+        assert_eq!(accel_of("Press <Shift><Control>3"), "<Shift><Control>3");
+        assert_eq!(accel_of("F9"), "F9");
+    }
+
+    #[test]
+    fn asked_keys_become_accelerators() {
+        assert_eq!(accel_from_trigger("CTRL+SHIFT+3"), "<Control><Shift>3");
+        assert_eq!(accel_from_trigger("LOGO+ALT+s"), "<Super><Alt>s");
     }
 
     #[test]

@@ -116,6 +116,9 @@ pub async fn select(app: &gtk::Application, desktop: &gdk::Texture, near: Option
         let (tx, windows) = (tx.clone(), windows.clone());
         Rc::new(move |result| {
             let Some(tx) = tx.borrow_mut().take() else { return };
+            if result.is_none() {
+                eprintln!("shotter: selection ended without an area");
+            }
             let _ = tx.send(result);
             for w in windows.take() {
                 w.close();
@@ -215,7 +218,10 @@ pub async fn select(app: &gtk::Application, desktop: &gdk::Texture, near: Option
         right.set_button(gdk::BUTTON_SECONDARY);
         {
             let finish = finish.clone();
-            right.connect_pressed(move |_, _, _, _| finish(None));
+            right.connect_pressed(move |_, _, _, _| {
+            eprintln!("shotter: selection cancelled (right click)");
+            finish(None)
+        });
         }
         canvas.add_controller(right);
 
@@ -232,6 +238,7 @@ pub async fn select(app: &gtk::Application, desktop: &gdk::Texture, near: Option
             let wholes: Vec<Rect> = (0..geos.len()).map(whole).collect();
             keys.connect_key_pressed(move |_, key, _, _| match key {
                 gdk::Key::Escape => {
+                    eprintln!("shotter: selection cancelled (Esc)");
                     finish(None);
                     glib::Propagation::Stop
                 }
@@ -258,6 +265,8 @@ pub async fn select(app: &gtk::Application, desktop: &gdk::Texture, near: Option
         {
             let finish = finish.clone();
             window.connect_close_request(move |_| {
+                // After a selection `finish` closes the windows itself and
+                // this does nothing; before one, the desktop closed one.
                 finish(None);
                 glib::Propagation::Proceed
             });
